@@ -139,7 +139,7 @@ public partial class DockWindow
 
     private void UpdateMargin(DockEdge edge, double size)
     {
-        double rise = Math.Max(32,size*.62);
+        double rise = Math.Max(32,Math.Ceiling(LensOverflow(size,PeakZoom,BounceLift)+3));
         Body.Margin = edge switch
         {
             DockEdge.Left => new(9,17,rise,17),
@@ -163,8 +163,11 @@ public partial class DockWindow
         }
         if (Strip.LayoutTransform.Value.IsIdentity == vertical || !Resources.Contains("IconOrientation"))
         {
-            Strip.LayoutTransform = vertical ? new RotateTransform(90) : Transform.Identity;
-            Resources["IconOrientation"] = vertical ? new RotateTransform(-90) : Transform.Identity;
+            // An exact quarter turn keeps the rotated width equal to the slot.
+            // The residual cosine of 90° can otherwise give a long strip a
+            // WPF layout clip that cuts off enlarged icons at the glass edge.
+            Strip.LayoutTransform = vertical ? new MatrixTransform(0,1,-1,0,0,0) : Transform.Identity;
+            Resources["IconOrientation"] = vertical ? new MatrixTransform(0,-1,1,0,0,0) : Transform.Identity;
         }
         Dock.VerticalDock = vertical;
         Strip.VerticalAlignment = VerticalAlignment.Center;

@@ -766,6 +766,8 @@ internal sealed partial class DesktopHost : IDisposable
             }
             bool show = !HideDock || exposed;
             Dock.Overlay(show, true, animate && Dock.IsHitTestVisible!=show);
+            // The menu owner can change maximized coverage during a tray handoff.
+            if (!SuppressOverlays && HideMenu && bar?.Panel?.TrayContextOpen==true) menuExposed=true;
             bool showMenu = !HideMenu || menuExposed;
             bar?.Reveal(showMenu, animate && !Dock.Dock.ReducedMotion && bar.IsHitTestVisible!=showMenu);
         }

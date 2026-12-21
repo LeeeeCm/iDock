@@ -2,6 +2,7 @@ using IDock;
 using IDock.Controls;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using static SurfaceChecks;
 
@@ -74,6 +75,59 @@ internal static class IconMotionChecks
             }
         }
         finally {window.Close();}
+        CheckSideClearance();
+    }
+
+    private static void CheckSideClearance()
+    {
+        using var host=new DesktopHost(false,true);
+        foreach (var display in Display.All())
+        using (var screen=new DesktopHost.ScreenDock(host,display,false))
+        foreach (var edge in new[]{DockEdge.Left,DockEdge.Right})
+        foreach (var (size,crowded) in new[]{(50.25,false),(96d,false),(96d,true)})
+        {
+            host.Change(new DesktopPreferences { Edge=edge,IconSize=size,Zoom=52,TopBar=false,
+                WindowPreviews=true,Pins=[new("Files")] });
+            screen.Configure();
+            screen.Arrange(display);
+            var item=new RunningApp(LaunchTarget.Files.FileName,"Files",LaunchTarget.Files,
+                [new WindowRef(5,55,105,"Files")],null);
+            var apps=crowded ? Enumerable.Range(1,40).Select(i=>new RunningApp($"test{i}",$"Test {i}",
+                new($"test{i}"),[new WindowRef(20+i,100+i,i,$"Test {i}",display.Handle)],null)).Prepend(item).ToArray() : [item];
+            screen.Update(new(apps,0));
+            Pump(180);
+            var dock=screen.Dock;
+            if (crowded && !dock.Overflow.IsVisible) throw new Exception("Expected a crowded Dock");
+            var content=FindContent(dock.Dock);
+            var icon=(Button)content.ContentTemplate.FindName("Pin",content);
+            var center=icon.TranslatePoint(new(icon.ActualWidth/2,icon.ActualHeight/2),dock.Surface);
+            double rest=icon.TransformToAncestor(dock).TransformBounds(new Rect(icon.RenderSize)).Width;
+            dock.Aim(center.X);
+            Pump(260);
+            dock.ShowPreview(icon);
+            Pump(70);
+            var preview=dock.PreviewGallery ?? throw new Exception("Side preview missing");
+            Display.GetWindowRect(new WindowInteropHelper(preview).Handle,out var panel);
+            Display.GetWindowRect(new WindowInteropHelper(dock).Handle,out var outer);
+            var a=icon.PointToScreen(new());
+            var b=icon.PointToScreen(new(icon.ActualWidth,icon.ActualHeight));
+            var bounds=new Rect(a,b);
+            double gap=edge==DockEdge.Left ? panel.Left-bounds.Right : bounds.Left-panel.Right;
+            Console.WriteLine($"{edge} size={size} dpi={display.Scale} crowded={crowded} hover={bounds} gap={gap:F1}");
+            if (bounds.Width<rest*display.Scale*1.48) throw new Exception("Magnification was reduced");
+            if (bounds.Left<outer.Left || bounds.Right>outer.Right || bounds.Top<outer.Top || bounds.Bottom>outer.Bottom)
+                throw new Exception("Magnified icon extends outside the window");
+            for (Visual? v=icon;v!=null && v!=dock;v=VisualTreeHelper.GetParent(v) as Visual)
+                if (VisualTreeHelper.GetClip(v) is { } clip)
+                {
+                    var box=clip.Bounds;
+                    box.Inflate(1,1);
+                    if (!box.Contains(icon.TransformToAncestor(v).TransformBounds(new Rect(icon.RenderSize))))
+                        throw new Exception($"Magnified icon clipped by {v} {(v as FrameworkElement)?.Name} {box}");
+                }
+            if (gap<display.Px(3)) throw new Exception("Preview overlaps magnified icon");
+            dock.DismissPreview();
+        }
     }
 
     private static ContentPresenter FindContent(DependencyObject parent)

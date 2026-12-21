@@ -398,6 +398,12 @@ public partial class DockWindow
         Results.BeginAnimation(OpacityProperty, Motion(.25, 1, 130));
     }
 
+    private const double LensLift=12, PeakZoom=.58, BounceLift=8;
+    // The icon grows from the outer edge. The strip already supplies 11 DIPs
+    // of padding on the inside; reserve the remaining travel beyond the glass.
+    private static double LensOverflow(double size,double zoom,double lift=0) =>
+        Math.Max(0,(size+LensLift)*zoom+lift-11);
+
     internal static (double Scale, double Offset) Lens(double distance, double size, double zoom = 32, double spacing = 10)
     {
         double t = Math.Clamp(distance / (size + spacing) / 1.65, -1, 1);
@@ -532,7 +538,7 @@ public partial class DockWindow
             moving |= slot.Distance.Step(offset * slot.Falloff, dt, rate);
             slot.Zoom.ScaleX = slot.Zoom.ScaleY = 1 + slot.Size.Position;
             slot.Shift.X = slot.Distance.Position;
-            slot.Shift.Y = (preferences.Edge is DockEdge.Right or DockEdge.Top ? 12 : -12) * slot.Size.Position;
+            slot.Shift.Y = (preferences.Edge is DockEdge.Right or DockEdge.Top ? LensLift : -LensLift) * slot.Size.Position;
         }
         // Reuse the two current spring positions. The rule always bisects the
         // visible gap, including on reversal, without a separate animation.

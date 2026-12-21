@@ -127,13 +127,37 @@ internal static class SwitchingChecks
                 "full display overview with correct local windows");
         }
         host.Switch(SwitchCommand.Cancel);
+        // Drive edge timing independently of the real pointer in this lab.
+        ((DispatcherTimer)typeof(DesktopHost).GetField("pointer",System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.GetValue(host)!).Stop();
         var local=monitors.First(m=>state.Apps.Any(a=>a.Windows.Any(w=>w.Monitor==m.Handle)));
         var point=new EdgeBehavior.CursorPoint { X=local.Bounds.Left,Y=local.Bounds.Top+local.Bounds.Height/2 };
         host.StagePointer(point,0,false);
         host.StagePointer(point,45,false);
-        Check(app.Windows.OfType<WindowGallery>().Any(v=>v.Mode==GalleryMode.Stage),"left stage reveals");
+        var stage=app.Windows.OfType<WindowGallery>().Single(v=>v.Mode==GalleryMode.Stage);
+        var sheet=stage.Sheet;
+        bool motion=!dock.Dock.ReducedMotion && !SystemParameters.HighContrast;
+        if (motion) Check(sheet.RenderTransform.Value.OffsetX<0 && sheet.Opacity<1,"left stage slides in");
+        Pump(280);
+        Check(stage.IsVisible && sheet.RenderTransform.Value.IsIdentity && sheet.Opacity==1,"stage settles");
         point.X+=local.Px(500);
         host.StagePointer(point,500,false);
+        if (motion)
+        {
+            Check(stage.IsVisible && stage.StageExiting,"animated exit");
+            Pump(55);
+            var pose=sheet.RenderTransform.Value;
+            var alpha=sheet.Opacity;
+            point.X=local.Bounds.Left;
+            host.StagePointer(point,560,false);
+            Check(alpha is >0 and <1 && pose.OffsetX<0 && !stage.StageExiting &&
+                sheet.RenderTransform.Value==pose && sheet.Opacity==alpha,"stage reverses without a jump");
+            Pump(235);
+            Check(stage.IsVisible && sheet.Opacity==1 && sheet.RenderTransform.Value.IsIdentity,"old exit cancelled");
+            point.X+=local.Px(500);
+            host.StagePointer(point,900,false);
+            Pump(220);
+        }
         Check(WindowThumbnail.LiveCount==0 && !app.Windows.OfType<WindowGallery>().Any(),"no leaked thumbnail registrations");
     }
 }

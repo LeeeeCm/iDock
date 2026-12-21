@@ -46,13 +46,24 @@ internal sealed partial class DesktopHost
             DrawStage();
             return;
         }
-        if ((near && middle) || stage.IsMouseOver) stageLeave=now+240;
-        if (now>=stageLeave) HideStage();
+        if ((near && middle) || stage.IsMouseOver)
+        {
+            stageLeave=now+240;
+            if (stage.StageExiting && stage.IsHitTestVisible && !pressed) stage.MoveStage(true,true);
+        }
+        else if (now>=stageLeave && !stage.StageExiting) stage.MoveStage(false,true);
+    }
+
+    private void DismissStage()
+    {
+        if (stage==null) return;
+        stage.IsHitTestVisible=false;
+        if (!stage.StageExiting) stage.MoveStage(false,true);
     }
 
     private void DrawStage()
     {
-        if (stageScreen==null) return;
+        if (stageScreen==null || stage?.StageExiting==true) return;
         var screen=stageScreen;
         var groups=history.Groups(screen.Monitor.Handle);
         if (groups.Length>1 && groups[0].Any(i=>i.Window.Handle==NativeWindows.ForegroundHandle)) groups=groups[1..];
@@ -63,7 +74,7 @@ internal sealed partial class DesktopHost
         var heading=group==null ? "台前调度" : group[0].App.Name;
         if (stage==null)
         {
-            stage=new WindowGallery(screen.Dock,screen.Monitor,GalleryMode.Stage,SelectEntry,HideStage,CloseEntry);
+            stage=new WindowGallery(screen.Dock,screen.Monitor,GalleryMode.Stage,SelectEntry,DismissStage,CloseEntry);
             stage.Closed+=(sender,_)=>{if (sender==stage) { stage=null; HideStage(); }};
             stage.Expand+=item=>
             {

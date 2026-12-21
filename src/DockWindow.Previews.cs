@@ -86,8 +86,13 @@ public partial class DockWindow
         var topLeft=Surface.PointToScreen(new());
         var bottomRight=Surface.PointToScreen(new(Surface.ActualWidth,Surface.ActualHeight));
         var center=button.PointToScreen(new(button.ActualWidth/2,button.ActualHeight/2));
-        int rise=Screen!.Px(6);
-        var rect=preferences.Edge.IsSide()
+        // Reserve the settled pose even when the delay expires mid-spring.
+        // Use the actual strip scale for long Docks fitted to a short screen.
+        bool side=preferences.Edge.IsSide();
+        double depth=Math.Abs(side ? bottomRight.X-topLeft.X : bottomRight.Y-topLeft.Y);
+        double overflow=Dock.ReducedMotion ? 0 : LensOverflow(preferences.IconSize,preferences.Zoom/100);
+        int rise=Math.Max(Screen!.Px(6),(int)Math.Ceiling(depth/Surface.ActualHeight*overflow));
+        var rect=side
             ? new PixelRect((int)Math.Min(topLeft.X,bottomRight.X)-rise,(int)center.Y,(int)Math.Max(topLeft.X,bottomRight.X)+rise,(int)center.Y)
             : new PixelRect((int)center.X,(int)topLeft.Y-rise,(int)center.X,(int)bottomRight.Y+rise);
         if (PreviewGallery==null)

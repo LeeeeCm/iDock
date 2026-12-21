@@ -55,7 +55,12 @@ internal partial class WindowGallery : Window
         Display.ExcludeFromSwitcher(this);
         Owner=dock;
         if (dock.Resources["GlassScene"] is GlassPanel.Scene scene) Resources["GlassScene"]=scene;
-        Closed+=(_,_)=>Release();
+        Closed+=(_,_)=>
+        {
+            CompositionTarget.Rendering-=SyncStageImages;
+            Sheet.RenderTransform=Transform.Identity;
+            Release();
+        };
         DpiChanged+=(_,_)=>QueueImages();
         PreviewMouseWheel+=(_,e)=>{ Turn(e.Delta>0 ? -1 : 1); e.Handled=true; };
         Backdrop.MouseLeftButtonDown+=(_,e)=>{ if (e.OriginalSource==Backdrop) cancel(); };
@@ -91,8 +96,35 @@ internal partial class WindowGallery : Window
         {
             if (current!=generation || !IsVisible) return;
             foreach(var (slot,item) in slots)
-                if (WindowThumbnail.Attach(this,slot,item.Window) is { } image) thumbnails.Add(image);
+                if (WindowThumbnail.Attach(this,slot,item.Window,Sheet.Opacity) is { } image) thumbnails.Add(image);
         });
+    }
+
+    internal bool StageExiting { get; private set; }
+
+    private void SyncStageImages(object? sender,EventArgs args)
+    {
+        foreach (var image in thumbnails) image.Update(Sheet.Opacity);
+    }
+
+    internal void MoveStage(bool open,bool resume)
+    {
+        StageExiting=!open;
+        if (dock.Dock.ReducedMotion || SystemParameters.HighContrast)
+        {
+            if (!open) Close();
+            return;
+        }
+        Sheet.RenderTransformOrigin=new(edge==DockEdge.Left ? 0 : 1,.5);
+        CompositionTarget.Rendering-=SyncStageImages;
+        CompositionTarget.Rendering+=SyncStageImages;
+        PanelMotion.Play(Sheet,edge,open,resume,open ? 180 : 130,130,()=>
+        {
+            CompositionTarget.Rendering-=SyncStageImages;
+            if (!open) { Close(); return; }
+            foreach (var image in thumbnails) image.Update(1);
+            Sheet.QueueLens();
+        },travel:22);
     }
 
     private FrameworkElement Artwork(RunningApp app,double side)
@@ -300,6 +332,7 @@ internal partial class WindowGallery : Window
         QueueImages();
         if (!opening) return;
         Opacity=1;
+        if (Mode==GalleryMode.Stage) { MoveStage(true,false); return; }
         if (!dock.Dock.ReducedMotion && !SystemParameters.HighContrast)
             BeginAnimation(OpacityProperty,new DoubleAnimation(.65,1,TimeSpan.FromMilliseconds(85)) { FillBehavior=FillBehavior.Stop });
     }

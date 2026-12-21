@@ -43,8 +43,8 @@ internal sealed class TrayItems(WindowsPin[] pins)
             catch (System.ComponentModel.Win32Exception) { return false; }
         }
     }
-    // Keep the live endpoint as the sole command target. UIA names are used
-    // only to suppress a second rendering of the same notification.
+    // Prefer the live endpoint. A partial label match is enough to merge
+    // artwork, but never enough to route a command to another icon.
     private readonly Dictionary<string,string> linked=[];
     internal List<Entry> Merge(List<Entry> fallback,TrayService.Item[] live)
     {
@@ -70,7 +70,14 @@ internal sealed class TrayItems(WindowsPin[] pins)
             }
             var name=item.Name.Length>0 ? item.Name : other?.Name ?? item.Initial;
             if (name.Length==0) name="后台应用";
-            result.Add(new(item.Key,name,item.Image ?? other?.Icon,()=>false,()=>false,null,item) { PreviousKey=other?.Key });
+            // Retain a verified Explorer route for a failed direct invocation.
+            // Do not dispatch a context request based only on a fuzzy label match.
+            var label=item.Name.Trim();
+            var fallbackContext=label.Length>0 && other!=null && other.Name.Trim()==label &&
+                fallback.Count(e=>e.Name.Trim()==label)==1 && live.Count(i=>i.Name.Trim()==label)==1
+                ? other.Context : null;
+            result.Add(new(item.Key,name,item.Image ?? other?.Icon,()=>false,fallbackContext ?? (()=>false),null,item)
+                { PreviousKey=other?.Key });
         }
         // A delete can arrive before the next accessibility snapshot.
         foreach(var (key,value) in linked.ToArray())

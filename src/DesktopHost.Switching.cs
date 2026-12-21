@@ -169,7 +169,7 @@ internal sealed partial class DesktopHost
     {
         var dock=(switchScreen??stageScreen)?.Dock ?? PointerDock();
         EndSwitch();
-        HideStage();
+        DismissStage();
         dock.SwitchTo(item);
     }
 

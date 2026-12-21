@@ -6,6 +6,7 @@ namespace IDock;
 internal sealed partial class TrayService
 {
     [DllImport("user32")] private static extern bool PostMessage(nint h,uint message,nint w,nint l);
+    [DllImport("user32")] private static extern bool AllowSetForegroundWindow(int processId);
 
     internal sealed record Item(string Key,string Name,string Initial,BitmapSource? Image,bool Hidden,Target Target);
     internal readonly record struct Target(nint Owner,int Pid,uint Thread,uint Id,uint Callback,int Version)
@@ -36,6 +37,9 @@ internal sealed partial class TrayService
             var (w,l)=target.Encode(command,x,y);
             return PostMessage(target.Owner,target.Callback,w,l);
         }
+        // A tray owner normally calls SetForegroundWindow before TrackPopupMenu.
+        // Permit just the validated recipient of this user-initiated right click.
+        if (code==0x204 && target.Pid>0) AllowSetForegroundWindow(target.Pid);
         if (!SendOne(code)) return false;
         if (target.Version>=3)
         {

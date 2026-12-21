@@ -49,10 +49,10 @@ public partial class DockWindow
             startY=slot.Shift.Y;
             // Start at the displayed size. Leave headroom at maximum zoom
             // and bound the amplitude of successive quick clicks.
-            extra=Math.Min(Math.Max(0,.58-startZoom),startZoom>.02 ? .045 : .105);
+            extra=Math.Min(Math.Max(0,PeakZoom-startZoom),startZoom>.02 ? .045 : .105);
             double sign=preferences.Edge is DockEdge.Top or DockEdge.Right ? 1 : -1;
-            double room=Math.Max(0,12*startZoom+8-Math.Abs(startY));
-            lift=sign*Math.Min(room,Math.Clamp(slot.Button.ActualHeight*.14,3,8));
+            double room=Math.Max(0,LensLift*startZoom+BounceLift-Math.Abs(startY));
+            lift=sign*Math.Min(room,Math.Clamp(slot.Button.ActualHeight*.14,3,BounceLift));
         }
         AnimateFeedback(slot,elapsed);
         Track();

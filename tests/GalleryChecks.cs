@@ -99,7 +99,9 @@ internal static class GalleryChecks
                 var view=new WindowGallery(dock,monitor,mode,i=>chosen=i,()=>{},i=>removed=i);
                 var entries=Enumerable.Range(1,7).Select(i=>item with { Group="App "+i }).ToArray();
                 if (mode==GalleryMode.Switch) view.AppRow(entries.Select(e=>new[]{e}).ToArray(),1);
-                view.Present(host.Preferences,mode.ToString(),entries);
+                view.Present(host.Preferences,mode.ToString(),entries,edge:mode==GalleryMode.Stage ? DockEdge.Right : DockEdge.Bottom);
+                if (mode==GalleryMode.Stage && !dock.Dock.ReducedMotion && !SystemParameters.HighContrast &&
+                    view.Sheet.RenderTransform.Value.OffsetX<=0) throw new Exception("Stage did not enter from the right");
                 Inspect(view);
                 if (mode==GalleryMode.Switch)
                 {
@@ -123,6 +125,12 @@ internal static class GalleryChecks
                 if (view.Current!=entries[^1]) throw new Exception("Backwards paging");
                 view.Close();
             }
+            dock.Dock.ReducedMotion=true;
+            var still=new WindowGallery(dock,monitor,GalleryMode.Stage,_=>{},()=>{},_=>{});
+            still.Present(host.Preferences,"Stage",[item],edge:DockEdge.Left);
+            if (!still.Sheet.RenderTransform.Value.IsIdentity || still.Sheet.Opacity!=1) throw new Exception("Stage moved in reduced motion");
+            still.MoveStage(false,true);
+            if (still.IsVisible) throw new Exception("Reduced motion delayed dismissal");
             if (WindowThumbnail.LiveCount!=0) throw new Exception("Thumbnail leak");
             Screens(window,target);
         }

@@ -21,12 +21,12 @@ internal static class PanelMotion
     // Keep the transform independent of layout. When a gesture reverses,
     // use the currently displayed scale, translation and opacity.
     internal static void Play(FrameworkElement panel, DockEdge edge, bool open, bool resume,
-        int duration, int fadeDuration, Action? complete = null)
+        int duration, int fadeDuration, Action? complete = null, double? travel = null)
     {
         var (x,y) = edge.Direction();
         var current = panel.RenderTransform.Value;
         double scale = resume ? current.M11 : .957;
-        double distance = resume ? (x == 0 ? current.OffsetY : current.OffsetX) : 8 * (x + y);
+        double distance = resume ? (x == 0 ? current.OffsetY : current.OffsetX) : (travel??8) * (x + y);
         double opacity = resume ? panel.Opacity : .18;
         bool reversing=resume && panel.RenderTransform is TransformGroup;
         if (reversing)
@@ -54,7 +54,7 @@ internal static class PanelMotion
         var size = Tween(scale, open ? 1 : .962, duration);
         zoom.BeginAnimation(ScaleTransform.ScaleXProperty,size);
         zoom.BeginAnimation(ScaleTransform.ScaleYProperty,size);
-        var move = Tween(distance,open ? 0 : 7*(x+y),duration);
+        var move = Tween(distance,open ? 0 : (travel??7)*(x+y),duration);
         move.Completed += (_,_) =>
         {
             if (panel.RenderTransform != group) return;

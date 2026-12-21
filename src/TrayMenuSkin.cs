@@ -36,6 +36,7 @@ internal sealed class TrayMenuSkin : IDisposable
     private long until=long.MaxValue;
     private sealed record Popup(Window View,nint Menu,PixelRect Bounds,Border[] Rows,MenuEntry[] Commands);
     internal int Count => menus.Count;
+    internal bool Observed { get; private set; }
     internal static int Attached { get; private set; }
 
     internal TrayMenuSkin(DesktopPreferences prefs,bool motion,GlassPanel.Scene? scene)
@@ -45,14 +46,15 @@ internal sealed class TrayMenuSkin : IDisposable
         this.scene=scene;
         events=OnEvent;
         pulse.Tick+=(_,_)=>Refresh();
-        if (!SystemParameters.HighContrast) hook=SetWinEventHook(6,7,0,events,0,0,2);
+        // Observe native menus even when high contrast disables the skin.
+        hook=SetWinEventHook(6,7,0,events,0,0,2);
     }
     private int ownerPid;
     internal void Follow(PixelRect rect,int pid=0) { tray=rect; ownerPid=pid; }
     internal void Finish()
     {
         // Some applications dismiss overflow before creating the menu.
-        until=Environment.TickCount64+350;
+        until=Environment.TickCount64+900;
         pulse.Start();
     }
     private void OnEvent(nint id,uint kind,nint hwnd,int obj,int child,uint thread,uint time)
@@ -67,6 +69,7 @@ internal sealed class TrayMenuSkin : IDisposable
             if (WindowTarget.GetWindowThreadProcessId(hwnd,out var pid)==0 || pid!=ownerPid) return;
         }
         else if (!Inside(tray) && !menus.Values.Any(m=>Inside(m.Bounds))) return;
+        Observed=true;
         Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,()=>TryShow(hwnd));
     }
 

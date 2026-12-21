@@ -183,8 +183,23 @@ internal static class TrayInteractionChecks
         bar.Panel.Close();
     }
 
+    private static void ContextRoutes()
+    {
+        var source=new TrayItems([]);
+        var live=new TrayService.Item("live","Test","Test",null,false,new(1,2,3,4,0x8001,4));
+        int calls=0;
+        var fallback=new TrayItems.Entry("tile","Test",null,()=>false,()=>++calls>0,null);
+        if (!source.Merge([fallback],[live])[0].Context() ||
+            source.Merge([fallback,fallback with {Key="other"}],[live])[0].Context() ||
+            source.Merge([fallback],[live,live with {Key="other"}])[0].Context() ||
+            source.Merge([fallback with { Name="Test app" }],[live])[0].Context() || calls!=1)
+            throw new Exception("Tray compatibility route must have a unique exact match");
+        Console.WriteLine("PASS exact tray menu fallback and duplicate suppression");
+    }
+
     internal static void Run(bool replace=false,bool late=false,bool first=false,bool messageOnly=false)
     {
+        ContextRoutes();
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         using var host=new DesktopHost(false,!replace);
@@ -357,23 +372,42 @@ internal static class TrayInteractionChecks
             target.BringIntoView();
             Pump(90);
             var center=target.PointToScreen(new Point(target.ActualWidth*.5,target.ActualHeight*.5));
+            var openedPanel=bar.Panel!;
             x=(int)center.X; y=(int)center.Y;
             SetCursorPos(x,y);
             Pump(65);
-            target.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+            void Context()=>target.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
                 Environment.TickCount,System.Windows.Input.MouseButton.Right){ RoutedEvent=UIElement.PreviewMouseRightButtonUpEvent });
+            Context();
             Pump(580);
             if (TrayItems.NativeVisible) throw new Exception("Native overflow surfaced");
             if (!signals.Contains("right")) throw new Exception("No native right click");
+            if (bar.Panel!=openedPanel || !openedPanel.IsVisible || !openedPanel.IsHitTestVisible)
+                throw new Exception("Tray disappeared while opening an application menu");
             Console.WriteLine($"PASS native right, menu overlays={TrayMenuSkin.Attached}");
 
-            nint popup=0;
-            while ((popup=FindWindowEx(0,popup,"#32768",null))!=0)
-                if (WindowTarget.GetWindowThreadProcessId(popup,out int ownerPid)!=0 && ownerPid==pid) break;
+            nint Popup()
+            {
+                nint h=0;
+                while ((h=FindWindowEx(0,h,"#32768",null))!=0)
+                    if (WindowTarget.GetWindowThreadProcessId(h,out int ownerPid)!=0 && ownerPid==pid) return h;
+                return 0;
+            }
+            var popup=Popup();
+            if (popup==0 || !PostMessage(popup,0x100,0x1b,0)) throw new Exception("Missing fixture menu");
+            Pump(260);
+            if (Popup()!=0 || bar.Panel!=openedPanel || !openedPanel.IsHitTestVisible)
+                throw new Exception("Cancelling the application menu dismissed the tray");
+            Context();
+            Pump(580);
+            popup=Popup();
+            if (signals.Count(s=>s=="right")!=2 || bar.Panel!=openedPanel || !openedPanel.IsHitTestVisible)
+                throw new Exception("Reopening tray context failed or duplicated a command");
+            Console.WriteLine("PASS Esc dismisses only the application menu, second right click reopens it");
             if (popup==0 || SendMessageTimeout(popup,0x1e1,0,0,0x22,40,out var menu)==0 ||
                 !GetMenuItemRect(0,menu,0,out var entry)) throw new Exception("Fixture popup missing");
             Console.WriteLine($"Fixture popup first row={entry} pointer={x},{y}");
-            if (TrayMenuSkin.Attached==0) throw new Exception("No matching tray menu");
+            if (TrayMenuSkin.Attached!=2) throw new Exception("Expected one overlay per menu");
             if (WindowTarget.GetWindowThreadProcessId(popup,out int targetPid)==0 || targetPid!=pid)
                 throw new Exception("Lost fixture menu");
             PostMessage(popup,0x100,0x28,0);

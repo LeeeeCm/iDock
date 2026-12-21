@@ -51,7 +51,7 @@ internal partial class BarPanel : Window
         PreviewKeyDown += Keys;
         Deactivated += (_, _) => Dispatcher.BeginInvoke(() =>
         {
-            if (closing || IsActive || !IsVisible) return;
+            if (closing || IsActive || !IsVisible || TrayContextOpen) return;
             if (Owner.IsActive && Anchor.IsMouseOver) return;
             ExitPanel();
         });

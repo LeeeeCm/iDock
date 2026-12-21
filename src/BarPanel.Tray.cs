@@ -21,9 +21,21 @@ internal partial class BarPanel
     private Button? pressedTray;
     private bool secondPress;
     private long showUntil;
+    private int contextGeneration;
+    internal bool TrayContextOpen { get; private set; }
+    private TrayMenuSkin? contextSkin;
+
+    private void EndTrayContext()
+    {
+        contextGeneration++;
+        TrayContextOpen=false;
+        contextSkin?.Dispose();
+        contextSkin=null;
+    }
 
     private void DetachTray()
     {
+        EndTrayContext();
         stopTray?.Invoke();
         stopTray=null;
         pressedTray=lastTrayClick=null;
@@ -104,6 +116,9 @@ internal partial class BarPanel
                 if (Motion) tile.BeginAnimation(OpacityProperty,Ease(.15,1,145));
             }
             var old=tile.Tag as TrayItems.Entry;
+            // Keep the current verified callback even when only the set of
+            // matching Explorer entries changed, leaving the artwork intact.
+            tile.Tag=entry;
             if (old==null || entry.Icon!=old.Icon || entry.Name!=old.Name || entry.Path!=old.Path ||
                 old.Live?.Target!=entry.Live?.Target || old.PreviousKey!=entry.PreviousKey)
             {
@@ -113,7 +128,6 @@ internal partial class BarPanel
                     showUntil=Environment.TickCount64+2000;
                     if (Motion && old.Name!=entry.Name) tile.BeginAnimation(OpacityProperty,Ease(.68,1,180));
                 }
-                tile.Tag=entry;
                 tile.ToolTip=entry.Name;
                 AutomationProperties.SetName(tile,entry.Name);
                 AutomationProperties.SetItemStatus(tile,entry.Live!=null ? "应用直接回调" : "Windows 兼容入口");
@@ -224,31 +238,32 @@ internal partial class BarPanel
         pressedTray=null;
         lastTrayClick=context || twice ? null : button;
         clickedAt=now;
-        TrayMenuSkin? menu=null;
-        if (context && EdgeBehavior.GetCursorPos(out var pointer))
-        {
-            menu=new TrayMenuSkin(host.Preferences,Motion,Resources["GlassScene"] as GlassPanel.Scene);
-            menu.Follow(new(pointer.X-12,pointer.Y-12,pointer.X+13,pointer.Y+13),entry.Live?.Target.Pid??0);
-        }
+        EndTrayContext();
+        int generation=contextGeneration;
+        TrayContextOpen=context;
         try
         {
+            if (context)
+            {
+                await OpenTrayContext(button,entry,generation,token);
+                return;
+            }
             bool ok;
             if (entry.Live is { } item)
             {
-                if (context) ok=SendTray(button,item,0x204) && SendTray(button,item,0x205);
-                else if (pressed) ok=SendTray(button,item,0x202);
+                if (pressed) ok=SendTray(button,item,0x202);
                 else if (item.Target.Version>=3) ok=SendTray(button,item,0x401); // NIN_KEYSELECT
                 else ok=SendTray(button,item,0x201) && SendTray(button,item,0x202);
             }
-            else ok=twice ? await entry.Restore() : await Task.Run(context ? entry.Context : entry.Invoke);
-            if (token.IsCancellationRequested) return;
+            else ok=twice ? await entry.Restore() : await Task.Run(entry.Invoke);
+            if (token.IsCancellationRequested || generation!=contextGeneration) return;
             if (!ok)
             {
                 if (twice) ExitPanel();
                 else dock.Report(false);
                 return;
             }
-            if (!context && !twice)
+            if (!twice)
             {
                 await Task.Delay((int)GetDoubleClickTime(),token);
                 if (lastTrayClick!=button || clickedAt!=now) return;
@@ -256,6 +271,57 @@ internal partial class BarPanel
             ExitPanel();
         }
         catch (OperationCanceledException) { }
-        finally { menu?.Finish(); }
+        finally { if (generation==contextGeneration) TrayContextOpen=false; }
+    }
+
+    private async Task OpenTrayContext(Button button,TrayItems.Entry entry,int generation,CancellationToken token)
+    {
+        bool Current()=>!closing && !token.IsCancellationRequested && generation==contextGeneration;
+        var center=button.PointToScreen(new(button.ActualWidth/2,button.ActualHeight/2));
+        if (button.IsMouseOver && EdgeBehavior.GetCursorPos(out var point)) center=new(point.X,point.Y);
+        int x=(int)center.X,y=(int)center.Y;
+        var skin=contextSkin=new TrayMenuSkin(host.Preferences,Motion,Resources["GlassScene"] as GlassPanel.Scene);
+        skin.Follow(new(x-12,y-12,x+13,y+13),entry.Live?.Target.Pid??0);
+        try
+        {
+            var foreground=NativeWindows.ForegroundHandle;
+            bool sent=entry.Live is { } item && SendTray(button,item,0x204) && SendTray(button,item,0x205);
+            if (sent && entry.PreviousKey!=null)
+            {
+                // PostMessage only acknowledges delivery. Some owners ignore the
+                // callback. Never send again after a popup or a focus handoff.
+                await Task.Delay(500,token);
+                if (!Current()) return;
+                if (!skin.Observed && IsActive && NativeWindows.ForegroundHandle==foreground &&
+                    button.IsMouseOver && button.Tag is TrayItems.Entry current && current.Key==entry.Key &&
+                    current.Live?.Target==entry.Live?.Target && current.PreviousKey==entry.PreviousKey)
+                    await Task.Run(current.Context,token).WaitAsync(token);
+            }
+            else if (!sent && !await Task.Run(entry.Context,token).WaitAsync(token) && Current())
+            {
+                dock.Report(false);
+                if (Rows.Children.Count>1 && Rows.Children[1] is TextBlock status)
+                    status.Text="应用未提供可用菜单，可刷新托盘后重试";
+            }
+            if (!Current()) return;
+            await Task.Delay(220,token);
+        }
+        finally { if (skin==contextSkin) skin.Finish(); }
+
+        // A foreign menu can own focus without returning it when dismissed.
+        // Keep the panel usable, then dismiss on a later outside interaction.
+        var owner=NativeWindows.ForegroundHandle;
+        while (Current() && !IsActive)
+        {
+            await Task.Delay(55,token);
+            if (!Current() || IsActive) return;
+            var foreground=NativeWindows.ForegroundHandle;
+            if (skin.Count>0) { owner=foreground; continue; }
+            if ((foreground!=0 && foreground!=owner) || (!IsMouseOver && EdgeBehavior.PointerPressed()))
+            {
+                ExitPanel();
+                return;
+            }
+        }
     }
 }
