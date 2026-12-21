@@ -533,7 +533,6 @@ internal sealed class DesktopHost : IDisposable
             Dock.Apply(host.Preferences);
             Covered = EdgeBehavior.Covers(lastExternal, Monitor, true);
             Fullscreen = EdgeBehavior.Covers(lastExternal, Monitor);
-            Dock.ShowInTaskbar = !Replacing && Monitor.Primary;
             bool entering=host.guard!=null && bar==null && host.Preferences.TopBar;
             bool reversing=entering && retiring!=null;
             if (host.Preferences.TopBar)

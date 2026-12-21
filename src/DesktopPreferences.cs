@@ -7,7 +7,8 @@ namespace IDock;
 internal enum Finish { Liquid, Frost, Black, Clear }
 internal enum PanelTone { System, Mist, Graphite }
 internal enum MenuHiding { FullScreen, Always, Desktop, Never }
-internal sealed record SavedPin(string Id, string? Path = null, bool Folder = false);
+internal sealed record SavedPin(string Id, string? Path = null, bool Folder = false,
+    string? LinkedApp = null, bool Separate = false);
 
 internal sealed record DesktopPreferences
 {
@@ -54,6 +55,7 @@ internal sealed class PreferencesStore(string path)
             var value = JsonSerializer.Deserialize<DesktopPreferences>(File.ReadAllText(path), Json);
             if (value is not { Version: 1 } || !Enum.IsDefined(value.Finish) || !Enum.IsDefined(value.Edge) || !Enum.IsDefined(value.MenuHide) || !Enum.IsDefined(value.Tone) ||
                 value.Pins?.Any(p => p == null || string.IsNullOrEmpty(p.Id) ||
+                    p.LinkedApp!=null && !LauncherLinks.LocalExecutable(p.LinkedApp) ||
                     (p.Path == null ? p.Id is not ("Files" or "Notes" or "Calculator") &&
                      !(p.Id.StartsWith("Win-",StringComparison.Ordinal) && Guid.TryParseExact(p.Id[4..],"N",out _)) :
                      !Guid.TryParseExact(p.Id, "N", out _) || !Path.IsPathFullyQualified(p.Path))) == true ||

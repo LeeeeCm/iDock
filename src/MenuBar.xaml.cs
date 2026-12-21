@@ -66,6 +66,7 @@ public partial class MenuBar : Window
         this.dock = dock;
         this.host = host;
         InitializeComponent();
+        Display.ExcludeFromSwitcher(this);
         Bar.SlidingRoot = Bar;
         UpdatePower();
         SizeChanged += (_, _) =>

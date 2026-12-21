@@ -111,7 +111,7 @@ public partial class DockWindow
         RunningDots.IsChecked = value.Indicators;
         Recents.IsChecked = value.RecentApps;
         WindowsMode.IsChecked = value.WindowsClick;
-        ClickHelp.Text = value.WindowsClick ? "再次点击最小化，多窗口时先选择。" : "点击回到应用，右键选窗口。按住 Alt 点击可最小化。";
+        ClickHelp.Text = value.WindowsClick ? "再次点击最小化，多窗口时先选择。" : "点击回到应用，多窗口时再次点击可选择窗口。按住 Alt 点击可最小化。";
         MenuModes.IsEnabled = value.TopBar;
         MenuHelp.Text = !value.TopBar ? "在控制中心开启顶部菜单栏后可设置。" :
             !value.AllowInFullscreen ? "当前仅在桌面应用以上设置。全屏时两栏始终隐藏，移到边缘也不会唤出。" :

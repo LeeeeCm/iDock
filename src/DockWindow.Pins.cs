@@ -10,9 +10,18 @@ namespace IDock;
 
 public partial class DockWindow
 {
-    private sealed record Pin(DockItemState Item, LaunchTarget? App, string? Path = null, WindowsPin? Imported = null)
+    private sealed record Pin(DockItemState Item, LaunchTarget? App, string? Path = null, WindowsPin? Imported = null,
+        string? LinkedApp = null, bool Separate = false)
     {
         public LaunchTarget? Target => App ?? (Path?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true ? new(Path) : null);
+        public bool Matches(RunningApp app) => Imported?.Matches(app) ??
+            string.Equals(Target?.FileName,app.Id,StringComparison.OrdinalIgnoreCase);
+        public bool CanLink => Item.Kind!=DockItemKind.Stack && (Imported!=null ||
+            Path!=null && (LauncherLinks.LocalExecutable(Path) || Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)));
+        public bool Links(RunningApp app) => CanLink && !Separate && (LinkedApp!=null
+            ? LinkedApp.Equals(app.Id,StringComparison.OrdinalIgnoreCase)
+            : app.LauncherPath!=null && Target is { Argument:null } target &&
+                target.FileName.Equals(app.LauncherPath,StringComparison.OrdinalIgnoreCase));
     }
 
     private readonly List<Pin> pins = [];
@@ -68,7 +77,7 @@ public partial class DockWindow
     }
 
     private DesktopState desktop = DesktopState.Empty;
-    private Dictionary<string, RunningApp> running = [];
+    private Dictionary<string, DockGroup> running = [];
     private readonly List<RunningApp> recent = [];
     private readonly Dictionary<string, RunningApp> recentItems = [];
     private PlacementMode PopupSide => preferences.Edge switch
@@ -88,11 +97,14 @@ public partial class DockWindow
         pins.Clear();
         foreach (var entry in saved)
         {
+            int count=pins.Count;
             if (entry.Path != null) AddPath(entry.Id, entry.Path, pins.Count, entry.Folder);
             else if (host?.Imports.FirstOrDefault(pin=>pin.Id==entry.Id) is { } win)
                 pins.Add(new(new(entry.Id,win.Name,DockItemKind.Application,true,win.Icon),win.Target,Imported:win));
             else if (shortcuts.FirstOrDefault(s => s.Id == "Pick" + entry.Id) is { } row)
                 pins.Add(new(new(entry.Id, row.Label, DockItemKind.Application, true), row.Target));
+            if (pins.Count>count && (entry.LinkedApp!=null || entry.Separate))
+                pins[^1]=pins[^1] with { LinkedApp=entry.LinkedApp, Separate=entry.Separate };
         }
         Publish(null);
     }
@@ -141,10 +153,14 @@ public partial class DockWindow
     {
         if (Dock.IsDraggingItem || Dock.IsMouseCaptureWithin || menu?.IsOpen == true) return;
         desktop = snapshot;
-        if (preferences.RecentApps && snapshot.Active is { CanPin: true } active &&
+        var active=snapshot.Active;
+        if (active?.LauncherPath is { } launcher && !pins.Any(p=>p.Matches(active) || p.Links(active)) &&
+            snapshot.Apps.FirstOrDefault(a=>a.Id.Equals(launcher,StringComparison.OrdinalIgnoreCase)) is { } parent &&
+            !pins.Any(p=>p.Matches(parent))) active=parent;
+        if (preferences.RecentApps && active is { CanPin: true } &&
             active.Target.FileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
             Path.IsPathFullyQualified(active.Target.FileName) &&
-            !pins.Any(p => p.Imported?.Matches(active) ?? string.Equals(p.Target?.FileName, active.Id, StringComparison.OrdinalIgnoreCase)))
+            !pins.Any(p => p.Matches(active) || p.Links(active)))
         {
             recent.RemoveAll(x => x.Id.Equals(active.Id, StringComparison.OrdinalIgnoreCase));
             recent.Insert(0, active with { Windows = [] });
@@ -156,27 +172,25 @@ public partial class DockWindow
     private void Publish(string? focus, bool save = false)
     {
         var items = new List<DockItemState>();
-        var groups = new Dictionary<string, RunningApp>();
+        var groups = GroupApplications();
         foreach (var pin in pins)
         {
-            var app = desktop.Apps.FirstOrDefault(x => pin.Imported?.Matches(x) ??
-                string.Equals(pin.Target?.FileName, x.Id, StringComparison.OrdinalIgnoreCase));
-            if (app != null) groups[pin.Item.Id] = app;
+            groups.TryGetValue(pin.Item.Id,out var app);
             items.Add(pin.Item with { Running = preferences.Indicators && app != null, Active = app?.IsActive(desktop.Foreground) == true,
-                Icon = pin.Item.Icon ?? app?.Icon });
+                Icon = pin.Item.Icon ?? app?.Main.Icon });
         }
         foreach (var app in desktop.Apps)
         {
-            if (groups.ContainsValue(app)) continue;
-            var id = $"Running-{app.Windows[0].Pid}-{app.Windows[0].Handle}";
-            groups[id] = app;
-            items.Add(new(id, app.Name, DockItemKind.Application, false, app.Icon, preferences.Indicators, app.IsActive(desktop.Foreground)));
+            var id = RunningId(app);
+            if (groups.TryGetValue(id,out var group))
+                items.Add(new(id, app.Name, DockItemKind.Application, false, app.Icon, preferences.Indicators, group.IsActive(desktop.Foreground)));
         }
         recentItems.Clear();
         foreach (var app in recent)
         {
             if (desktop.Apps.Any(a => a.Id.Equals(app.Id, StringComparison.OrdinalIgnoreCase)) ||
-                pins.Any(p => p.Imported?.Matches(app) ?? string.Equals(p.Target?.FileName, app.Id, StringComparison.OrdinalIgnoreCase))) continue;
+                desktop.Apps.Any(a=>app.Id.Equals(a.LauncherPath,StringComparison.OrdinalIgnoreCase)) ||
+                pins.Any(p => p.Matches(app) || p.Links(app))) continue;
             var id = $"Recent-{recentItems.Count}";
             recentItems[id] = app;
             items.Add(new(id, app.Name + " · 最近使用", DockItemKind.Application, false, app.Icon));
@@ -189,7 +203,8 @@ public partial class DockWindow
         }
         if (save && host != null)
         {
-            var saved = pins.Select(p => new SavedPin(p.Item.Id, p.Path, p.Item.Kind == DockItemKind.Stack)).ToArray();
+            var saved = pins.Select(p => new SavedPin(p.Item.Id, p.Path, p.Item.Kind == DockItemKind.Stack,
+                p.LinkedApp,p.Separate)).ToArray();
             preferences = preferences with { Pins = saved };
             host.Change(preferences);
         }
@@ -218,22 +233,28 @@ public partial class DockWindow
         CollapsePanels();
         if (Keyboard.Modifiers == ModifierKeys.Control && PathOf(item.Id) is { } location)
         { ShowLocation(location); return; }
-        if (running.TryGetValue(item.Id, out var group))
+        if (running.TryGetValue(item.Id, out var entry))
         {
+            var group=entry.Main;
             var from=anchor==Launchpad ? NativeWindows.ForegroundHandle : pressedFrom ?? NativeWindows.ForegroundHandle;
             pressedFrom=null;
             var selected = group.Windows.FirstOrDefault(w => w.Handle == from)
                 ?? group.Windows.FirstOrDefault(w => !NativeWindows.Minimized(w)) ?? group.Windows[0];
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && !NativeWindows.Minimized(selected))
                 Report(NativeWindows.ChangeWindow(group.Target, selected, false));
-            else if (preferences.WindowsClick && group.Windows.Length > 1) Choose(anchor, group.Target, group.Windows);
+            else if (group.Windows.Length > 1 && (preferences.WindowsClick || group.IsActive(from)))
+                Choose(anchor, group.Target, group.Windows);
             else if (ShouldMinimize(preferences.WindowsClick,selected,from,NativeWindows.Minimized(selected)))
                 Report(NativeWindows.ChangeWindow(group.Target, selected, false));
             else Open(anchor, group.Target, selected);
             return;
         }
         if (recentItems.TryGetValue(item.Id, out var last)) { Open(anchor, last.Target); return; }
-        var pin = pins.Find(p => p.Item.Id == item.Id);
+        OpenPin(anchor,pins.Find(p => p.Item.Id == item.Id));
+    }
+
+    private void OpenPin(Button anchor,Pin? pin)
+    {
         if (pin?.Imported is { } imported)
         {
             if (imported.Target != null)
@@ -247,12 +268,12 @@ public partial class DockWindow
         else if (pin?.Path != null) Report(ShellCommands.Open(pin.Path));
     }
 
-    internal void SelectWindow(RunningApp app, WindowRef entry) => Open(Launchpad, app.Target, entry);
+    internal void SelectWindow(RunningApp app, WindowRef entry) => OpenFromMenu(Launchpad, app.Target, entry);
 
     private string? PathOf(string id)
     {
         var pin = pins.Find(p => p.Item.Id == id);
-        return pin?.Path ?? pin?.App?.FileName ?? running.GetValueOrDefault(id)?.Target.FileName ??
+        return pin?.Path ?? pin?.App?.FileName ?? running.GetValueOrDefault(id)?.Main.Target.FileName ??
             recentItems.GetValueOrDefault(id)?.Target.FileName;
     }
 
@@ -289,22 +310,59 @@ public partial class DockWindow
             MenuAction(menu, "固定到 Dock", () => PinRunning(last));
             MenuAction(menu, "从最近使用移除", () => { recent.Remove(last); Publish(null); });
         }
-        if (running.TryGetValue(item.Id, out var app))
+        if (running.TryGetValue(item.Id, out var group))
         {
-            foreach (var window in app.Windows)
+            void Windows(RunningApp owner)
             {
-                var entry = MenuAction(menu, window.Title, () => Open(anchor, app.Target, window),app.Icon);
-                AutomationProperties.SetName(entry, window.Title);
+                foreach (var window in owner.Windows)
+                {
+                    var entry = MenuAction(menu, window.Title, () => OpenFromMenu(anchor, owner.Target, window),owner.Icon);
+                    entry.IsChecked=window.Handle==desktop.Foreground;
+                    AutomationProperties.SetName(entry, window.Title);
+                }
             }
+            var app=group.Main;
+            Windows(app);
+            if (group.Launcher!=null) Windows(group.Launcher);
             menu.Items.Add(new Separator());
+            var pin=pins.Find(p=>p.Item.Id==item.Id);
+            if (group.Launcher==null && pin!=null && !pin.Matches(app))
+                MenuAction(menu,"打开启动器",()=>OpenPin(anchor,pin));
+            else if (group.Launcher==null && app.LauncherPath==null && app.CanPin &&
+                app.AppId==null && LauncherLinks.LocalExecutable(app.Id) && pin?.Imported==null)
+                MenuAction(menu,"新开窗口",()=>Report(app.Target.Launch()==null))
+                    .ToolTip="请求应用打开新窗口，单实例应用可能复用已有窗口";
             var selected = app.Windows.FirstOrDefault(w => w.Handle == desktop.Foreground) ?? app.Windows[0];
             if (NativeWindows.Minimized(selected))
-                MenuAction(menu, "恢复窗口", () => Open(anchor, app.Target, selected));
+                MenuAction(menu, "恢复窗口", () => OpenFromMenu(anchor, app.Target, selected));
             else MenuAction(menu, "最小化窗口", () => Report(NativeWindows.ChangeWindow(app.Target, selected, false)));
-            MenuAction(menu, "关闭窗口", () => Report(NativeWindows.ChangeWindow(app.Target, selected, true)));
+            if (app.Windows.Length==1 && group.Launcher==null)
+                MenuAction(menu, "关闭窗口", () => Report(NativeWindows.ChangeWindow(app.Target, selected, true)));
+            else
+            {
+                var close=new MenuItem { Header="关闭指定窗口" };
+                void AddClose(RunningApp owner)
+                {
+                    foreach (var window in owner.Windows)
+                    {
+                        var choice=new MenuItem { Header=new TextBlock { Text=window.Title, MaxWidth=320,
+                            TextTrimming=TextTrimming.CharacterEllipsis }, ToolTip=owner.Name };
+                        AutomationProperties.SetName(choice,"关闭 "+window.Title);
+                        choice.Click+=(_,_)=>Report(NativeWindows.ChangeWindow(owner.Target,window,true));
+                        close.Items.Add(choice);
+                    }
+                }
+                AddClose(app);
+                if (group.Launcher!=null) AddClose(group.Launcher);
+                menu.Items.Add(close);
+            }
             if (!item.IsPinned && app.CanPin)
-                MenuAction(menu, "固定到 Dock", () => PinRunning(app));
+            {
+                MenuAction(menu, "固定到 Dock", () => PinRunning(group.Launcher ?? app));
+                AddLinkChoices(menu,app);
+            }
         }
+        if (item.IsPinned) AddUnlinkChoice(menu,item.Id,group);
         if (PathOf(item.Id) is { } path) MenuAction(menu, "在资源管理器中显示", () => ShowLocation(path));
         if (item.IsPinned) MenuAction(menu, "取消固定", () => Unpin(item.Id));
         if (menu.Items.Count > 0) menu.IsOpen = true;

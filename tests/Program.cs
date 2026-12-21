@@ -107,6 +107,10 @@ class Checks
         if (args is ["--return-check"]) { DockReturnChecks.Run(); return; }
         if (args is ["--cover-return"]) { DockReturnChecks.Overlay(); return; }
         if (args is ["--edge-intent"]) { EdgeIntentChecks.Run(); return; }
+        if (args is ["--launcher-live",var bodyPid,var launcher]) { LauncherChecks.Live(int.Parse(bodyPid),launcher); return; }
+        if (args is ["--launcher-links"]) { LauncherChecks.Run(); return; }
+        if (args is ["--window-actions"]) { WindowActionChecks.Run(); return; }
+        if (args is ["--window-pair",var token]) { WindowActionChecks.Fixture(token); return; }
         if (args is ["--shell-artwork"]) { ShellArtworkChecks.Run(); return; }
         if (args is ["--dock-rim"]) { RimChecks.Run(); return; }
         if (args is ["--icon-motion"]) { IconMotionChecks.Run(); return; }
@@ -222,6 +226,7 @@ class Checks
             return;
         }
         EdgeIntentChecks.Run();
+        LauncherChecks.Ancestry();
         ShellArtworkChecks.Run();
         Check(DockPlacement.Bottom(-2560, -80, 0, 1360, 600, 120, 2) == (-1580, 1234), "negative origin 200%");
         Check(DockPlacement.Bottom(0, 40, 1920, 1080, 500, 120, 1.5) == (710, 956), "new primary 150%");
@@ -233,7 +238,8 @@ class Checks
               NativeWindows.SameWindow(fake.Item, fake.Item with { Title = "changed" }), "handle, PID and creation time");
         var route = new WindowRouter(fake);
         var target = new LaunchTarget("missing-fixture.exe");
-        Check(route.Open(target).Result.Kind == ActionKind.Denied, "denied no relaunch");
+        var denied=route.Open(target).Result;
+        Check(denied.Kind == ActionKind.Denied && denied.Retry==fake.Item, "denied retries exact window without relaunch");
         Check(route.Open(target, fake.Item with { Pid = 2 }).Result.Kind == ActionKind.Stale, "stale no relaunch");
         var app = new Application();
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());

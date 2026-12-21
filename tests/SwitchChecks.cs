@@ -2,11 +2,22 @@ using IDock;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using static SurfaceChecks;
 
 internal static class SwitchChecks
 {
+    [DllImport("user32")] private static extern int GetWindowLongW(nint hwnd,int index);
+    private static void CheckToolWindow(Window window)
+    {
+        var hwnd=new WindowInteropHelper(window).Handle;
+        int style=GetWindowLongW(hwnd,-20);
+        if (hwnd==0 || window.ShowInTaskbar || (style&0x8040080)!=0x80)
+            throw new Exception($"Unexpected switcher style {window.Title} {style:X}");
+        Console.WriteLine($"PASS {window.Title} tool window without APPWINDOW or NOACTIVATE");
+    }
+
     private static double Value(CheckBox box)
     {
         var knob=(FrameworkElement)box.Template.FindName("Knob",box);
@@ -33,6 +44,8 @@ internal static class SwitchChecks
         Pump(500);
         if (host.Replacing!=replace) throw new Exception("Incorrect test mode");
         var dock=(DockWindow)app.MainWindow;
+        CheckToolWindow(dock);
+        foreach (var bar in app.Windows.OfType<MenuBar>()) CheckToolWindow(bar);
         void Open()
         {
             dock.OpenSettings();
@@ -110,10 +123,12 @@ internal static class SwitchChecks
                 dock.OpenSettings();
                 Pump(n==1 ? 45 : 260);
                 if (Window.GetWindow(dock.Settings)==dock) throw new Exception("Expected independent settings window");
+                CheckToolWindow(Window.GetWindow(dock.Settings));
                 Click(dock.ShowTray);
                 Pump(180);
                 var tray=app.Windows.OfType<BarPanel>().SingleOrDefault(p=>p.Anchor==dock.ControlCenter);
                 if(tray==null || !tray.IsHitTestVisible) throw new Exception($"Tray closed during settings handoff {n}");
+                CheckToolWindow(tray);
                 Pump(n==2 ? 1050 : 290);
                 if(!tray.IsVisible || !tray.IsHitTestVisible || dock.Settings.IsVisible)
                     throw new Exception($"Tray dismissed after settings fade {n}");

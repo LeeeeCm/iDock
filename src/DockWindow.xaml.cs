@@ -27,6 +27,7 @@ public partial class DockWindow : Window
         forceReduced = reduced;
         loadPrograms = load;
         InitializeComponent();
+        if (host!=null) Display.ExcludeFromSwitcher(this);
         if (host!=null) host.Updates.Changed+=RefreshUpdates;
         RefreshUpdates();
         Surface.SlidingRoot = Dot.SlidingRoot = Picker.SlidingRoot = Settings.SlidingRoot = Body;
@@ -81,7 +82,7 @@ public partial class DockWindow : Window
 
     private async void Open(Button button, LaunchTarget target, WindowRef? choice = null)
     {
-        if (busy || closed) return;
+        if (busy || closed || !IsEnabled) return;
         busy = true;
         Timing.Mark("input-click");
         Route route;
@@ -103,8 +104,19 @@ public partial class DockWindow : Window
         {
             menu = ThemedMenu(button, PopupSide);
             menu.Items.Add(new MenuItem { Header = route.Error, IsEnabled = false });
+            if (route.Retry is { } retry)
+                MenuAction(menu,"重试切换",()=>OpenFromMenu(button,target,retry));
             menu.IsOpen = true;
         }
+    }
+
+    private void OpenFromMenu(Button anchor, LaunchTarget target, WindowRef selected)
+    {
+        // Release the popup's mouse capture and let WPF finish returning
+        // focus before asking Windows to activate the chosen window.
+        if (menu is { IsOpen:true }) menu.IsOpen=false;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,
+            () => Open(anchor,target,selected));
     }
 
     private void Choose(Button button, LaunchTarget target, WindowRef[] entries)
@@ -122,7 +134,7 @@ public partial class DockWindow : Window
                 MaxWidth = 380, TextTrimming = TextTrimming.CharacterEllipsis } };
             AutomationProperties.SetAutomationId(item, $"Window-{entry.Pid}-{entry.Handle}");
             AutomationProperties.SetName(item, entry.Title);
-            item.Click += (_, _) => Open(button, target, entry);
+            item.Click += (_, _) => OpenFromMenu(button, target, entry);
             menu.Items.Add(item);
         }
         menu.IsOpen = true;

@@ -2,7 +2,7 @@ namespace IDock;
 
 internal sealed record WindowRef(nint Handle, int Pid, long Born, string Title, nint Monitor = default);
 internal enum ActionKind { Started, Pending, Choose, Active, Stale, Denied, Error }
-internal record Route(ActionKind Kind, string? Error = null, WindowRef[]? Choices = null);
+internal record Route(ActionKind Kind, string? Error = null, WindowRef[]? Choices = null, WindowRef? Retry = null);
 
 internal interface IWindows
 {
@@ -40,7 +40,7 @@ internal sealed class WindowRouter(IWindows windows)
         {
             ActionKind.Active => new(result),
             ActionKind.Stale => new(result, "窗口已变化，请重新选择"),
-            _ => new(result, "无法切换到前台，请用 Alt+Tab 选择窗口")
+            _ => new(result, "窗口暂时无法切到前台", Retry:selected)
         };
     }
 }

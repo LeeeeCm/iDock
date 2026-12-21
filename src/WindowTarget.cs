@@ -68,7 +68,7 @@ public partial class DockWindow
 {
     internal PixelRect? IconBounds(nint window,int pid,Display monitor)
     {
-        string? key = running.FirstOrDefault(entry=>entry.Value.Windows.Any(w=>w.Handle==window && w.Pid==pid)).Key;
+        string? key = running.FirstOrDefault(entry=>entry.Value.Contains(window,pid)).Key;
         if (!IsLoaded) return null;
         var button = key==null ? null : IconButtons(Dock).FirstOrDefault(b=>b.DataContext is DockItemState item && item.Id==key);
         if (button==null && OverflowItems.Any(i=>i.Id==key)) button=Overflow;

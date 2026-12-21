@@ -33,8 +33,22 @@ internal record Display(nint Handle, PixelRect Bounds, PixelRect Work, bool Prim
     [DllImport("shcore")] private static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
     [DllImport("user32")] internal static extern bool GetWindowRect(nint hwnd, out PixelRect rect);
     [DllImport("user32",EntryPoint="GetWindowLongW")] private static extern int GetStyle(nint hwnd,int index);
+    [DllImport("user32",EntryPoint="SetWindowLongW")] private static extern int SetStyle(nint hwnd,int index,int value);
     internal static bool IsTopmost(nint hwnd) => (GetStyle(hwnd,-20)&8)!=0;
     [DllImport("user32")] internal static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+
+    // Shell surfaces are tools, not applications. Set this before the first
+    // Show, preserving activation so search and keyboard menus still work.
+    internal static void ExcludeFromSwitcher(Window window)
+    {
+        window.ShowInTaskbar=false;
+        window.SourceInitialized+=(_,_) =>
+        {
+            const int extended=-20, toolWindow=0x80, appWindow=0x40000;
+            var handle=new WindowInteropHelper(window).Handle;
+            SetStyle(handle,extended,(GetStyle(handle,extended) | toolWindow) & ~appWindow);
+        };
+    }
 
     internal static void RaiseOverlay(nint handle)
     {

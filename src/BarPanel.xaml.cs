@@ -41,6 +41,7 @@ internal partial class BarPanel : Window
         Anchor = anchor;
         Owner = (Window?)bar ?? dock;
         InitializeComponent();
+        Display.ExcludeFromSwitcher(this);
         SourceInitialized += (_,_) => ((HwndSource)PresentationSource.FromVisual(this)).AddHook(PlacePopup);
         if (Owner.Resources["GlassScene"] is GlassPanel.Scene scene) Resources["GlassScene"] = scene;
         Theme(host.Preferences);

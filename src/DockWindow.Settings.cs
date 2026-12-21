@@ -54,6 +54,7 @@ public partial class DockWindow
                 Child=new Border { Padding=new Thickness(PanePadding),Child=Settings }
             }
         };
+        Display.ExcludeFromSwitcher(pane);
         // Keep the same controls, bindings and live theme resources. An
         // owned window also keeps the controls in the Dock automation tree.
         pane.Resources.MergedDictionaries.Add(Resources);

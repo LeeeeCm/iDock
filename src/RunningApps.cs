@@ -13,6 +13,7 @@ namespace IDock;
 internal sealed record RunningApp(string Id, string Name, LaunchTarget Target, WindowRef[] Windows, ImageSource? Icon)
 {
     internal string? AppId { get; init; }
+    internal string? LauncherPath { get; init; }
     public bool IsActive(nint foreground) => Windows.Any(w => w.Handle == foreground);
     public bool CanPin => !Id.StartsWith("host:", StringComparison.Ordinal) &&
                           !Target.FileName.StartsWith(@"\\", StringComparison.Ordinal);
@@ -161,6 +162,7 @@ internal sealed partial class NativeWindows
             if (!icons.TryGetValue(id, out var icon)) icons[id] = icon = IconFor(first.Target.FileName, first.Window.Handle);
             return new RunningApp(id, first.Name, first.Target, group.Select(e => e.Window).ToArray(), icon) { AppId = first.AppId };
         }).ToArray();
+        IdentifyLaunchers(apps);
         var active = entries.FirstOrDefault(e => e.Window.Handle == lastActive);
         if (active == null || IsIconic(lastActive)) lastActive = 0;
         return new(apps, lastActive);
@@ -169,6 +171,7 @@ internal sealed partial class NativeWindows
     public static bool ChangeWindow(LaunchTarget target, WindowRef selected, bool close)
     {
         if (!SameWindow(selected, Inspect(target, selected.Handle))) return false;
+        if (close && !IsWindowEnabled(selected.Handle)) return false;
         return close ? PostMessage(selected.Handle, 0x10, 0, 0) : ShowWindowAsync(selected.Handle, 6);
     }
 

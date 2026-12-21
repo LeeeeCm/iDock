@@ -17,6 +17,8 @@ internal sealed partial class NativeWindows : IWindows
     [DllImport("user32")] private static extern bool IsIconic(nint window);
     [DllImport("user32")] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32")] private static extern bool SetForegroundWindow(nint window);
+    [DllImport("user32")] private static extern bool IsWindowEnabled(nint window);
+    [DllImport("user32")] private static extern nint GetLastActivePopup(nint window);
     [DllImport("user32")] private static extern nint GetForegroundWindow();
     [DllImport("dwmapi")] private static extern int DwmGetWindowAttribute(nint window, int attribute, out int value, int size);
     [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true)]
@@ -94,49 +96,71 @@ internal sealed partial class NativeWindows : IWindows
             SetForegroundWindow(origin.Handle);
     }
 
+    // A disabled owner cannot accept input. Follow only its own visible,
+    // enabled modal dialog, never an unrelated window of the same process.
+    private static nint FocusTarget(WindowRef selected)
+    {
+        var root=selected.Handle;
+        if (IsWindowEnabled(root)) return root;
+        bool Valid(nint popup)
+        {
+            if (popup==0 || popup==root || !IsWindowVisible(popup) || !IsWindowEnabled(popup) ||
+                GetWindowThreadProcessId(popup,out int pid)==0 || pid!=selected.Pid ||
+                (GetStyle(popup,-20)&0x08000000)!=0 ||
+                DwmGetWindowAttribute(popup,14,out int cloaked,sizeof(int))==0 && cloaked!=0) return false;
+            for (int depth=0;depth<8 && popup!=0;depth++)
+            {
+                popup=GetWindow(popup,4); // GW_OWNER
+                if (popup==root) return true;
+            }
+            return false;
+        }
+        var dialog=GetLastActivePopup(root);
+        if (Valid(dialog)) return dialog;
+        dialog=GetWindow(root,6); // GW_ENABLEDPOPUP
+        return Valid(dialog) ? dialog : 0;
+    }
+
     public Task<ActionKind> Activate(LaunchTarget target, WindowRef selected)
     {
         var handle=selected.Handle;
         if (!SameWindow(selected,Inspect(target,handle))) return Task.FromResult(ActionKind.Stale);
         var origin=GetForegroundWindow();
         bool restoring=IsIconic(handle);
-        if (!restoring && origin==handle) return Task.FromResult(ActionKind.Active);
-        // Queue the restore immediately. A foreground change can wait for
-        // another process. Keep that wait off the rendering/input thread.
+        var focus=FocusTarget(selected);
+        if (!restoring && focus!=0 && origin==focus && !IsIconic(focus)) return Task.FromResult(ActionKind.Active);
+        // Make the first request in the user's input turn. Do not wait for
+        // a remote window to finish restoring on the dispatcher.
         if (restoring) ShowWindowAsync(handle,9);
+        if (focus!=0 && focus!=handle && IsIconic(focus)) ShowWindowAsync(focus,9);
         Timing.Mark("focus-request",handle);
-        return Task.Run(()=>FinishActivation(target,selected,origin,restoring));
+        if (focus!=0) SetForegroundWindow(focus);
+        return Task.Run(()=>FinishActivation(target,selected,origin));
     }
 
-    private static async Task<ActionKind> FinishActivation(LaunchTarget target,WindowRef selected,nint origin,bool restoring)
+    private static async Task<ActionKind> FinishActivation(LaunchTarget target,WindowRef selected,nint origin)
     {
         nint handle=selected.Handle;
         bool Valid()=>SameWindow(selected,Inspect(target,handle));
-        if (!Valid()) return ActionKind.Stale;
-        nint now=GetForegroundWindow();
-        if (now!=handle && (now==origin || now==0 ||
-            GetWindowThreadProcessId(now,out int owner)!=0 && owner==Environment.ProcessId))
-            SetForegroundWindow(handle);
-        bool retried=false;
-        for (int i=0;i<(restoring ? 40 : 8);i++)
+        int attempts=0;
+        for (int i=0;i<40;i++)
         {
             nint foreground=GetForegroundWindow();
-            if (!IsIconic(handle))
+            nint focus=FocusTarget(selected);
+            if (focus!=0 && foreground==focus && !IsIconic(focus) && !IsIconic(handle))
+                return Valid() ? ActionKind.Active : ActionKind.Stale;
+            // Never chase focus after the user switches to a third window.
+            if (foreground!=0 && foreground!=origin && foreground!=handle && foreground!=focus &&
+                GetWindowThreadProcessId(foreground,out int owner)!=0 && owner!=Environment.ProcessId) break;
+            if (attempts<2 && i>=(attempts==0 ? 2 : 9) && focus!=0 && !IsIconic(handle))
             {
-                if (foreground==handle) break;
-                // One retry after an asynchronous restore, only if iDock
-                // still owns focus. Never take it back from another app.
-                if (restoring && i>0 && !retried && foreground!=0 &&
-                    GetWindowThreadProcessId(foreground,out int pid)!=0 && pid==Environment.ProcessId)
-                {
-                    if (!Valid()) return ActionKind.Stale;
-                    retried=true;
-                    SetForegroundWindow(handle);
-                }
+                if (!Valid()) return ActionKind.Stale;
+                // SW_SHOW preserves the current placement, including maximized windows.
+                if (++attempts==2 && !IsIconic(focus)) ShowWindowAsync(focus,5);
+                SetForegroundWindow(focus);
             }
             await Task.Delay(10).ConfigureAwait(false);
         }
-        if (!Valid()) return ActionKind.Stale;
-        return GetForegroundWindow()==handle && !IsIconic(handle) ? ActionKind.Active : ActionKind.Denied;
+        return Valid() ? ActionKind.Denied : ActionKind.Stale;
     }
 }
