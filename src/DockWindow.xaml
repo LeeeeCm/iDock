@@ -252,6 +252,11 @@
       <CheckBox x:Name="MemorySwitch" Click="ToggleMemory" Content="低内存模式"/>
       <TextBlock Margin="6,1,6,3" FontSize="12" Opacity=".85" TextWrapping="Wrap"
                  Text="重启 iDock 后生效。保留实时玻璃，改用 CPU 合成，高分屏动画可能变慢。"/>
+      <DockPanel Margin="6,10,0,0">
+       <Button x:Name="CheckUpdates" DockPanel.Dock="Right" Padding="9,5" Click="UpdateClick" Content="检查更新"/>
+       <TextBlock x:Name="UpdateStatus" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap"
+                  AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
       <Button x:Name="Defaults" ToolTip="重置外观及快捷入口，保留固定项" HorizontalAlignment="Left" Margin="0,14,0,10"
               Background="{DynamicResource Hover}" Click="RestoreLook">恢复默认外观</Button>
      </StackPanel>

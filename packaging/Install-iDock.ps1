@@ -30,7 +30,7 @@ if ($Remove) {
     "Startup and Start menu disconnected. Exit iDock to restore the Windows taskbar. Files retained in $base"
     return
 }
-$files=@('iDock.exe','iDock.dll','iDock.deps.json','iDock.runtimeconfig.json','IDock.Controls.dll')
+$files=@('iDock.exe','iDock.dll','iDock.deps.json','iDock.runtimeconfig.json','IDock.Controls.dll','LICENSE')
 $hashes=foreach ($name in $files) { (Get-FileHash -LiteralPath (Join-Path $PSScriptRoot $name)).Hash }
 $version=Join-Path $base ($hashes[1].Substring(0,12)+'-'+$hashes[4].Substring(0,8)+'-'+$hashes[0].Substring(0,8))
 foreach($dir in @($version,$programs,$startup)) { [void][IO.Directory]::CreateDirectory($dir) }

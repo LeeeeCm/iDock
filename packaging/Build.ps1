@@ -18,10 +18,10 @@ foreach ($name in $runtime) { Copy-Item -LiteralPath (Join-Path $stage $name) -D
 foreach ($name in $helpers) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $out }
 $versionNumber=(Get-Item -LiteralPath "$out/iDock.exe").VersionInfo.ProductVersion
 if ($versionNumber -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid product version'}
-$readme=[IO.File]::ReadAllText("$root/README.md")
-$manual=$readme.Split(@('## '),[StringSplitOptions]::None)
-[IO.File]::WriteAllText("$out/README.md", "# iDock $versionNumber - Windows x64`r`n`r`n## "+$manual[1]+"## "+$manual[2],[Text.Encoding]::UTF8)
-$bundle=@(($runtime+$helpers+@('README.md')) | ForEach-Object { Join-Path $out $_ })
+Copy-Item -LiteralPath "$root/LICENSE" -Destination "$out/LICENSE"
+$guide="# iDock $versionNumber · Windows x64`r`n`r`n需要 .NET 8 桌面运行时。运行 Preview.cmd 可预览，Replace.cmd 接管任务栏，Ctrl + Alt + Shift + D 恢复。Install.cmd 开启登录启动，Disable.cmd 移除入口。"
+[IO.File]::WriteAllText("$out/README.md",$guide,[Text.Encoding]::UTF8)
+$bundle=@(($runtime+$helpers+@('README.md','LICENSE')) | ForEach-Object { Join-Path $out $_ })
 Compress-Archive -LiteralPath $bundle -DestinationPath "$root/dist/iDock-win-x64.zip" -Force
 Get-FileHash -LiteralPath "$root/dist/iDock-win-x64.zip"
 Copy-Item -LiteralPath "$root/dist/iDock-win-x64.zip" -Destination "$root/dist/iDock-$versionNumber-win-x64.zip" -Force

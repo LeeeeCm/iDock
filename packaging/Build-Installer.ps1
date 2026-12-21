@@ -13,6 +13,7 @@ dotnet publish "$root/src/iDock.csproj" -c Release -r win-x64 --self-contained t
 if($LASTEXITCODE){throw 'Publish failed'}
 $cache=(dotnet nuget locals global-packages --list --force-english-output) -replace '^global-packages: ',''
 $core=Join-Path $cache "microsoft.netcore.app.runtime.win-x64/$Runtime"
+Copy-Item "$root/LICENSE" "$payload/iDock-LICENSE.txt"
 Copy-Item "$core/LICENSE.TXT","$core/THIRD-PARTY-NOTICES.TXT" -Destination $payload
 Copy-Item "$cache/microsoft.windowsdesktop.app.runtime.win-x64/$Runtime/LICENSE" "$payload/Desktop-Runtime-License.txt"
 

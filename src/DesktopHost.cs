@@ -28,6 +28,7 @@ internal sealed class DesktopHost : IDisposable
     private TaskbarGuard? guard;
     private StartKey? startKey;
     private AppTray? appTray;
+    internal UpdateSession Updates { get; } = new();
     internal TrayService? Notifications { get; private set; }
     internal Func<SessionAction,Task<bool>> SessionCommand { get; }
     private WindowTarget? windowTarget;
@@ -388,6 +389,7 @@ internal sealed class DesktopHost : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        Updates.Dispose();
         appTray?.Dispose();
         glass?.Dispose();
         watcher?.Dispose();

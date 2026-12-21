@@ -27,6 +27,8 @@ public partial class DockWindow : Window
         forceReduced = reduced;
         loadPrograms = load;
         InitializeComponent();
+        if (host!=null) host.Updates.Changed+=RefreshUpdates;
+        RefreshUpdates();
         Surface.SlidingRoot = Dot.SlidingRoot = Picker.SlidingRoot = Settings.SlidingRoot = Body;
         shortcuts = InitializeDock(probe, reduced);
         Loaded+=(_,_)=>ScheduleSections();
@@ -44,6 +46,7 @@ public partial class DockWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            if (host!=null) host.Updates.Changed-=RefreshUpdates;
             releaseSettings?.Stop();
             EndAdjustment();
             StopLens();

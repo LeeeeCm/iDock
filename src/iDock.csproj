@@ -17,6 +17,7 @@
   <ItemGroup>
     <Compile Remove="Controls/**/*.cs;Preferences/**/*.cs"/>
     <Page Remove="Controls/**/*.xaml;Preferences/**/*.xaml"/>
+    <EmbeddedResource Include="update-key.spki" LogicalName="iDock.UpdateKey" />
     <InternalsVisibleTo Include="DockChecks" />
     <ProjectReference Include="Controls/IDock.Controls.csproj"/>
   </ItemGroup>

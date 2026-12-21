@@ -1,0 +1,58 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，需与项目文件一致，例如 0.0.1'
+        required: true
+        type: string
+      replace:
+        description: '确认替换当前最新版的同名 EXE 和标签'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-idock
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'LeeeeCm/iDock'
+    environment: release
+    permissions:
+      contents: write
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ inputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Verify version and run tests
+        run: ./packaging/Test-Build.ps1 -RequestedVersion $env:VERSION
+      - name: Build offline x64 installer
+        run: |
+          dotnet tool install wix --version 5.0.2 --tool-path .artifacts/wix --allow-roll-forward
+          if ($LASTEXITCODE) { throw 'WiX installation failed' }
+          ./.artifacts/wix/wix.exe extension add WixToolset.BootstrapperApplications.wixext/5.0.2
+          if ($LASTEXITCODE) { throw 'WiX extension installation failed' }
+          ./packaging/Build-Installer.ps1 -Wix ./.artifacts/wix/wix.exe
+      - name: Sign update metadata
+        env:
+          IDOCK_UPDATE_KEY: ${{ secrets.IDOCK_UPDATE_KEY }}
+        run: ./packaging/Sign-Update.ps1 -Version $env:VERSION
+      - name: Verify with the embedded client key, publish and download again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLACE: ${{ inputs.replace }}
+        run: ./packaging/Publish.ps1 -Version $env:VERSION -Replace:($env:REPLACE -eq 'true')

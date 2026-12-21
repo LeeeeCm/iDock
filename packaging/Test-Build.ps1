@@ -1,0 +1,12 @@
+param([string]$RequestedVersion)
+$ErrorActionPreference='Stop'
+$version=([xml](Get-Content src/iDock.csproj -Raw)).Project.PropertyGroup.Version
+if ($version -notmatch '^\d+\.\d+\.\d+$' -or ($RequestedVersion -and $RequestedVersion -cne $version)) {throw 'Version mismatch'}
+if (([xml](Get-Content src/Controls/IDock.Controls.csproj -Raw)).Project.PropertyGroup.Version -ne $version -or
+    ([xml](Get-Content src/iDock.csproj -Raw)).Project.PropertyGroup.InformationalVersion -ne $version) {throw 'Mismatched product versions'}
+dotnet build tests/DockChecks.csproj -c Release -p:UseSharedCompilation=false
+if($LASTEXITCODE){throw 'Build failed'}
+& tests/bin/Release/net8.0-windows/DockChecks.exe --update-signature
+if($LASTEXITCODE){throw 'Signature tests failed'}
+dotnet run --project tests/Controls/IDock.Controls.Tests.csproj -c Release
+if($LASTEXITCODE){throw 'Dock control checks failed'}

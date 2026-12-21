@@ -80,6 +80,11 @@ class Checks
             Environment.ExitCode=guardApp.Run();
             return;
         }
+        if (args is ["--update-signature"]) { UpdateChecks.Run(); return; }
+        if (args is ["--verify-update",var version,var notes,var file])
+        { UpdateChecks.Release(version,notes,file).GetAwaiter().GetResult(); return; }
+        if (args is ["--verify-online",var expectedVersion])
+        { UpdateChecks.Online(expectedVersion).GetAwaiter().GetResult(); return; }
         if (args is ["--tray-events"]) { TrayInteractionChecks.Run(true); return; }
         if (args is ["--tray-first"]) { TrayInteractionChecks.Run(true,first:true); return; }
         if (args is ["--owner-first"]) { TrayInteractionChecks.Run(true,late:true,messageOnly:true); return; }
