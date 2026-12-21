@@ -12,6 +12,7 @@ internal sealed class DesktopHost : IDisposable
     private readonly bool reduced;
     private readonly NativeWindows windows = new();
     private readonly List<ScreenDock> screens = [];
+    private Display[] layoutDisplays = [];
     private readonly DispatcherTimer tick = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer save = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly DispatcherTimer layout = new() { Interval = TimeSpan.FromMilliseconds(45) };
@@ -82,7 +83,9 @@ internal sealed class DesktopHost : IDisposable
         pointer.Tick += (_, _) =>
         {
             if (!EdgeBehavior.GetCursorPos(out var p)) return;
-            foreach (var screen in screens) screen.Pointer(p.X, p.Y, Environment.TickCount64, screen.Dock.Interacting);
+            long now=Environment.TickCount64;
+            bool pressed=EdgeBehavior.PointerPressed();
+            foreach (var screen in screens) screen.Pointer(p.X, p.Y, now, screen.Dock.Interacting, pressed);
         };
     }
 
@@ -217,6 +220,7 @@ internal sealed class DesktopHost : IDisposable
         {
             StopReplacement("显示器已变化，已恢复系统任务栏。");
         }
+        layoutDisplays=displays;
         for (int i = 0; i < screens.Count; i++) screens[i].Arrange(displays[i]);
     }
 
@@ -256,8 +260,14 @@ internal sealed class DesktopHost : IDisposable
             if (local == null) return;
             var activeMonitor=front.Handle==0 ? 0 : WindowTarget.MonitorFromWindow(front.Handle,0);
             for (int i=0;i<screens.Count;i++)
-                screens[i].Coverage(activeMonitor==screens[i].Monitor.Handle || EdgeBehavior.Covers(front,screens[i].Monitor,true)
-                    ? front : local[i]);
+            {
+                var selected=activeMonitor==screens[i].Monitor.Handle || EdgeBehavior.Covers(front,screens[i].Monitor,true)
+                    ? front : local[i];
+                // A system flyout may have no usable monitor. Preserve the
+                // focus-gap signal even when falling back to local z-order.
+                if (front.Transient && front.Handle==0) selected=selected with { Transient=true };
+                screens[i].Coverage(selected);
+            }
         }
         UpdatePointer();
     }
@@ -441,6 +451,7 @@ internal sealed class DesktopHost : IDisposable
         internal bool WatchEdges => !SuppressOverlays && (HideDock || HideMenu);
         internal MenuBar? TopBar => bar;
         private long leaveAfter, menuLeaveAfter;
+        private EdgeIntent dockIntent, menuIntent;
         private Foreground lastExternal;
         private DockEdge Edge => host.Preferences.Edge;
         private PixelRect Available => Fullscreen || Replacing ? Monitor.Bounds : Monitor.Work;
@@ -517,6 +528,7 @@ internal sealed class DesktopHost : IDisposable
             // edge used as X can move a secondary HWND onto another monitor
             // during the first SizeToContent pass and force a DPI change.
             bool changedEdge=arrangedEdge.HasValue && arrangedEdge!=Edge;
+            dockIntent=menuIntent=default;
             if (changedEdge) anchor=null;
             Dock.Apply(host.Preferences);
             Covered = EdgeBehavior.Covers(lastExternal, Monitor, true);
@@ -628,6 +640,7 @@ internal sealed class DesktopHost : IDisposable
 
         public void Coverage(Foreground front)
         {
+            if (Fullscreen && front.Transient && NativeWindows.StillFullscreen(lastExternal.Handle,Monitor)) return;
             lastExternal = front;
             bool now = EdgeBehavior.Covers(front, Monitor, true);
             bool fullscreen = EdgeBehavior.Covers(front, Monitor);
@@ -645,6 +658,7 @@ internal sealed class DesktopHost : IDisposable
             }
             Covered = now;
             Fullscreen = fullscreen;
+            dockIntent=menuIntent=default;
             waitForEdgeExit=false;
             exposed = false;
             menuExposed = false;
@@ -655,14 +669,14 @@ internal sealed class DesktopHost : IDisposable
             Timing.Mark(fullscreen ? "overlay-hide" : now ? "overlay-maximize" : "overlay-exit", Monitor.Handle);
         }
 
-        public void Pointer(int x, int y, long now, bool interacting)
+        public void Pointer(int x, int y, long now, bool interacting, bool pressed=false)
         {
             if (!WatchEdges) return;
-            bool Near(DockEdge edge) => edge.Near(Available, x, y, Monitor.Px(6)) ||
-                edge.Near(Monitor.Bounds, x, y, Monitor.Px(6));
+            bool Reveal(ref EdgeIntent intent, DockEdge edge, bool shown) =>
+                intent.Reveal(edge, Monitor, Available, host.layoutDisplays, x, y, now, Covered && !Fullscreen, pressed, shown);
             if (HideMenu && bar != null)
             {
-                bool atTop = Near(DockEdge.Top);
+                bool atTop = Reveal(ref menuIntent,DockEdge.Top,menuExposed);
                 bool together = Edge == DockEdge.Top && exposed && interacting;
                 if (atTop || together || (menuExposed && bar.Interacting)) menuLeaveAfter = now + 360;
                 bool reveal = atTop || together || (menuExposed && now < menuLeaveAfter);
@@ -674,7 +688,7 @@ internal sealed class DesktopHost : IDisposable
                 }
             }
             if (!HideDock) return;
-            bool near = Near(Edge);
+            bool near = Reveal(ref dockIntent,Edge,exposed || waitForEdgeExit);
             if (waitForEdgeExit)
             {
                 if (near) return;

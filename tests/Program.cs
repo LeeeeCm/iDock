@@ -106,6 +106,7 @@ class Checks
         if (args is ["--borderless-fixture"]) { DockReturnChecks.Fixture(); return; }
         if (args is ["--return-check"]) { DockReturnChecks.Run(); return; }
         if (args is ["--cover-return"]) { DockReturnChecks.Overlay(); return; }
+        if (args is ["--edge-intent"]) { EdgeIntentChecks.Run(); return; }
         if (args is ["--shell-artwork"]) { ShellArtworkChecks.Run(); return; }
         if (args is ["--dock-rim"]) { RimChecks.Run(); return; }
         if (args is ["--icon-motion"]) { IconMotionChecks.Run(); return; }
@@ -220,6 +221,7 @@ class Checks
             trial.Run(window);
             return;
         }
+        EdgeIntentChecks.Run();
         ShellArtworkChecks.Run();
         Check(DockPlacement.Bottom(-2560, -80, 0, 1360, 600, 120, 2) == (-1580, 1234), "negative origin 200%");
         Check(DockPlacement.Bottom(0, 40, 1920, 1080, 500, 120, 1.5) == (710, 956), "new primary 150%");

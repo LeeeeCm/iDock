@@ -8,7 +8,7 @@ namespace IDock;
 
 // Values match ABE_LEFT / ABE_TOP / ABE_RIGHT / ABE_BOTTOM.
 internal enum DockEdge { Left, Top, Right, Bottom }
-internal readonly record struct Foreground(nint Handle, PixelRect Rect, bool Maximized, bool Own);
+internal readonly record struct Foreground(nint Handle, PixelRect Rect, bool Maximized, bool Own, bool Transient=false);
 
 internal static class EdgeBehavior
 {
@@ -72,6 +72,8 @@ internal static class EdgeBehavior
     [StructLayout(LayoutKind.Sequential)]
     internal struct CursorPoint { public int X, Y; }
     [DllImport("user32")] internal static extern bool GetCursorPos(out CursorPoint p);
+    [DllImport("user32")] private static extern short GetAsyncKeyState(int key);
+    internal static bool PointerPressed() => GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0;
 }
 
 internal sealed partial class NativeWindows
@@ -101,21 +103,30 @@ internal sealed partial class NativeWindows
     public static Foreground Front()
     {
         nint hwnd = GetForegroundWindow();
-        if (hwnd == 0 || GetWindowThreadProcessId(hwnd, out int pid) == 0) return default;
+        // Foreground can be temporarily null while a system flyout takes focus.
+        if (hwnd == 0 || GetWindowThreadProcessId(hwnd, out int pid) == 0) return new(0,default,false,false,true);
         if (pid == Environment.ProcessId) return new(hwnd, default, false, true);
         return InspectFront(hwnd);
     }
 
-    private static Foreground InspectFront(nint hwnd)
+    internal static bool StillFullscreen(nint hwnd, Display monitor) =>
+        hwnd!=0 && DwmGetWindowAttribute(hwnd,14,out int cloaked,sizeof(int))==0 && cloaked==0 &&
+        EdgeBehavior.Covers(InspectFront(hwnd),monitor);
+
+    internal static Foreground InspectFront(nint hwnd)
     {
-        if (hwnd == GetShellWindow() || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
-            !Display.GetWindowRect(hwnd, out var bounds)) return default;
+        if (hwnd == GetShellWindow()) return default;
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || !Display.GetWindowRect(hwnd, out var bounds))
+            return new(0,default,false,false,true);
         var cls = new StringBuilder(128);
         GetClassName(hwnd, cls, cls.Capacity);
-        if (cls.ToString() is "WorkerW" or "Progman" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or
-            "TopLevelWindowForOverflowXamlIsland" or "Windows.UI.Core.CoreWindow" or "MultitaskingViewFrame") return default;
+        string name=cls.ToString();
+        if (name is "WorkerW" or "Progman") return default;
+        if (name is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "TopLevelWindowForOverflowXamlIsland" or
+            "Windows.UI.Core.CoreWindow" or "MultitaskingViewFrame") return new(0,default,false,false,true);
+        bool transient=name is "IME" or "MSCTFIME UI" or "#32768" or "tooltips_class32" || !IsApp(hwnd);
         // A borderless full-screen window can also carry WS_MAXIMIZE.
-        return new(hwnd, bounds, IsZoomed(hwnd) && (GetStyle(hwnd, -16) & 0x00C00000) != 0, false);
+        return new(hwnd, bounds, IsZoomed(hwnd) && (GetStyle(hwnd, -16) & 0x00C00000) != 0, false, transient);
     }
 }
 

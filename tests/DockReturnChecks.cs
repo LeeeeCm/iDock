@@ -43,7 +43,28 @@ internal static class DockReturnChecks
                 throw new Exception($"iDock intercepted native hit at {x},{row}");
             Console.WriteLine($"PASS native hit at {x},{row} bypasses iDock, video={hit==handle}");
         }
+        var flyout=new Window { WindowStyle=WindowStyle.ToolWindow, Width=160, Height=60,
+            ShowInTaskbar=false, ShowActivated=false, Owner=video };
+        flyout.Show();
+        var temporary=NativeWindows.InspectFront(new WindowInteropHelper(flyout).Handle);
+        if (!temporary.Transient || temporary.Handle==0) throw new Exception("Unrecognized tool window");
+        foreach (var front in new[] { temporary, new Foreground(0,default,false,false,true), temporary })
+        {
+            screen.Coverage(front);
+            screen.Pointer(x,bounds.Top,Environment.TickCount64,false);
+            screen.Pointer(x,y,Environment.TickCount64,false);
+            if (!screen.Fullscreen || screen.WatchEdges || !Hidden(screen.Dock) || !Hidden(screen.TopBar!))
+                throw new Exception("Temporary foreground broke fullscreen suppression");
+        }
+        screen.Coverage(new(99,display.Work,true,false));
+        if (screen.Fullscreen || !screen.WatchEdges) throw new Exception("Real app switch retained fullscreen");
+        screen.Coverage(new(handle,rectangle,false,false));
+        flyout.Close();
         video.Close();
+        screen.Coverage(new(0,default,false,false,true));
+        if (screen.Fullscreen) throw new Exception("Closed fullscreen window held suppression");
+        Console.WriteLine("PASS tool window and focus gap preserve fullscreen until real switch or close");
+        screen.Coverage(new(99,bounds,false,false));
         screen.Dock.OpenSettings();
         screen.Dock.SetPicker(true);
         screen.Dock.ShowStart();
@@ -71,7 +92,13 @@ internal static class DockReturnChecks
         if (!Hidden(screen.Dock) || !Hidden(screen.TopBar!) || screen.WatchEdges)
             throw new Exception("In-flight reveal survived fullscreen suppression");
         screen.Coverage(new Foreground(99,display.Work,true,false));
+        screen.Pointer(x,y-1,100,false);
+        screen.Pointer(x,y,122,false,pressed:true);
+        screen.Pointer(x,y,166,false);
+        if (screen.Dock.IsHitTestVisible) throw new Exception("Maximized scrollbar press opened Dock");
+        screen.Pointer(x,y-40,188,false);
         screen.Pointer(x,y,Environment.TickCount64,false);
+        if (!screen.Dock.IsHitTestVisible) throw new Exception("Direct edge contact added a timer tick");
         Pump(260);
         if (!screen.Dock.IsEnabled || !screen.Dock.IsHitTestVisible || !screen.TopBar!.IsHitTestVisible ||
             !screen.TopBar.IsEnabled || !screen.WatchEdges) throw new Exception("Maximized edge reveal did not recover");
