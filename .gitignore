@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+.artifacts/
+dist/
+*.user
+*.suo
+.vs/
+.env
+.env.*
+timing-*.log
+docs/evidence/**/*.png
+!docs/evidence/desktop/materials.png
+!docs/evidence/desktop/scene-Liquid.png
+!docs/evidence/desktop/start-power.png
+!docs/evidence/desktop/dock-rim-contrast.png

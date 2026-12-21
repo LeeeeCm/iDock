@@ -1,0 +1,95 @@
+using IDock;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using static SurfaceChecks;
+
+internal static class SwitchChecks
+{
+    private static double Value(CheckBox box)
+    {
+        var knob=(FrameworkElement)box.Template.FindName("Knob",box);
+        var track=(Border)box.Template.FindName("OnTrack",box);
+        double x=knob.RenderTransform.Value.OffsetX;
+        if (Math.Abs(track.Opacity*16-x)>.1) throw new Exception("Track desynchronised "+box.Name);
+        return x;
+    }
+
+    private static void Verify(CheckBox box,bool expected)
+    {
+        var x=Value(box);
+        Console.WriteLine($"{box.Name} checked={box.IsChecked} x={x}");
+        if (box.IsChecked!=expected || x!=(expected?16:0))
+            throw new Exception($"Wrong initial state {box.Name}, expected={expected}");
+    }
+
+    internal static void Run(bool replace)
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var host=new DesktopHost(false,!replace,new PreferencesStore(System.IO.Path.GetFullPath($".artifacts/switch-{Guid.NewGuid():N}.json")));
+        host.Start(replace);
+        Pump(500);
+        if (host.Replacing!=replace) throw new Exception("Incorrect test mode");
+        var dock=(DockWindow)app.MainWindow;
+        void Open()
+        {
+            dock.OpenSettings();
+            dock.UpdateLayout();
+            Verify(dock.Magnify,SystemParameters.ClientAreaAnimation && host.Preferences.Magnify);
+            Verify(dock.MenuSwitch,host.Preferences.TopBar);
+            Verify(dock.ReplaceSwitch,replace);
+            Pump(240);
+            Verify(dock.ReplaceSwitch,replace);
+        }
+        void Click(Button button)
+        {
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            dock.UpdateLayout();
+        }
+        Open();
+        Console.WriteLine("PASS first template matches settings and replacement");
+        Click(dock.Behavior);
+        Verify(dock.RunningDots,true);
+        Verify(dock.Recents,true);
+        Verify(dock.AutoDock,false);
+        Verify(dock.WindowsMode,false);
+        Verify(dock.MaximizeHide,false);
+        Pump(270);
+        dock.Recents.IsChecked=false;
+        Pump(60);
+        var mid=Value(dock.Recents);
+        dock.Recents.IsChecked=true;
+        if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast &&
+            (mid<=0 || mid>=16 || Math.Abs(mid-Value(dock.Recents))>1))
+            throw new Exception($"Jump during reverse {mid} -> {Value(dock.Recents)}");
+        Pump(240);
+        Verify(dock.Recents,true);
+        Console.WriteLine("PASS interaction page and glide reversal");
+        Click(dock.Behavior);
+        host.Change(host.Preferences with { Search=true, TaskView=true,RecycleBin=false,RecentApps=false,WindowsClick=true });
+        Click(dock.Customize);
+        Verify(dock.SearchSwitch,true);
+        Verify(dock.ViewSwitch,true);
+        Verify(dock.BinSwitch,false);
+        Verify(dock.MemorySwitch,false);
+        if (replace)
+        {
+            dock.MemorySwitch.IsChecked=true;
+            dock.MemorySwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump(250);
+            Verify(dock.MemorySwitch,true);
+            if (!host.Preferences.LowMemory || System.Windows.Media.RenderOptions.ProcessRenderMode!=RenderMode.Default)
+                throw new Exception("Unexpected live renderer change");
+            Console.WriteLine("PASS low-memory choice leaves active renderer unchanged");
+        }
+        Click(dock.Behavior);
+        Verify(dock.Recents,false);
+        Verify(dock.WindowsMode,true);
+        dock.CollapsePanels();
+        Pump(310);
+        Open();
+        Console.WriteLine("PASS hidden preference changes and reopen");
+    }
+}

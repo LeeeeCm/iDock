@@ -1,0 +1,97 @@
+using IDock;
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using static SurfaceChecks;
+
+internal static class DockReturnChecks
+{
+    internal static void Overlay()
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var host=new DesktopHost(false,true);
+        var display=Display.All()[0];
+        using var screen=new DesktopHost.ScreenDock(host,display,false);
+        screen.Configure();
+        screen.Arrange(display);
+        var bounds=display.Bounds;
+        int x=(bounds.Left+bounds.Right)/2,y=bounds.Bottom-1;
+        screen.Coverage(new Foreground(99,bounds,false,false));
+        screen.Pointer(x,y,Environment.TickCount64,false);
+        Pump(230);
+        if (!screen.Dock.IsHitTestVisible || !screen.Dock.Topmost) throw new Exception("Missing edge reveal");
+        screen.ReturnToApplication();
+        screen.Pointer(x,y-40,Environment.TickCount64,true);
+        Pump(230);
+        if (screen.Dock.IsHitTestVisible || screen.Dock.Topmost || screen.Dock.Opacity!=0)
+            throw new Exception("Hover kept the Dock above the full-screen app");
+        Console.WriteLine("PASS hovered Dock retreats on successful app return");
+        screen.Pointer(x,y,Environment.TickCount64,false);
+        Pump(230);
+        if (!screen.Dock.IsHitTestVisible || !screen.Dock.Topmost) throw new Exception("Cannot reveal again");
+        Console.WriteLine("PASS next edge visit reveals Dock");
+    }
+
+    internal static void Fixture()
+    {
+        var app=new Application();
+        var window=new Window
+        {
+            Title="iDock Borderless Fixture", WindowStyle=WindowStyle.None, ResizeMode=ResizeMode.NoResize,
+            Width=640,Height=400,WindowStartupLocation=WindowStartupLocation.CenterScreen,
+            WindowState=WindowState.Minimized
+        };
+        var timeout=new DispatcherTimer {Interval=TimeSpan.FromSeconds(12)};
+        timeout.Tick+=(_,_)=>window.Close();
+        timeout.Start();
+        app.Run(window);
+    }
+
+    internal static void Run()
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        var host=new Window { Title="Dock gesture",Width=140,Height=60 };
+        host.Show();
+        var target=new LaunchTarget(Environment.ProcessPath!);
+        var windows=new NativeWindows();
+        using var child=Process.Start(new ProcessStartInfo(target.FileName,"--borderless-fixture") { UseShellExecute=false,CreateNoWindow=true })!;
+        try
+        {
+            WindowRef? current=null;
+            for(int i=0;i<100 && current==null;i++)
+            {
+                Pump(35);
+                current=windows.Find(target).FirstOrDefault(w=>w.Pid==child.Id && NativeWindows.Minimized(w));
+            }
+            if (current is not { } game) throw new Exception("Missing minimized test process");
+            if (!DockWindow.ShouldMinimize(true,game,game.Handle,false) ||
+                DockWindow.ShouldMinimize(true,game,0,false) ||
+                DockWindow.ShouldMinimize(true,game,game.Handle,true) ||
+                DockWindow.ShouldMinimize(true,game,new WindowInteropHelper(host).Handle,false) ||
+                DockWindow.ShouldMinimize(false,game,game.Handle,false))
+                throw new Exception("Stale foreground toggled background window");
+            Console.WriteLine("PASS foreground, desktop, minimized, other application and restore-only policy");
+            if (windows.Activate(target,game with { Born=game.Born+1 }).Result!=ActionKind.Stale ||
+                !NativeWindows.Minimized(game)) throw new Exception("Invalid identity was allowed");
+            Console.WriteLine("PASS stale process rejected before restore");
+            host.Activate();
+            Console.WriteLine($"foreground before request={NativeWindows.ForegroundHandle} host={new WindowInteropHelper(host).Handle}");
+            var sw=Stopwatch.StartNew();
+            var task=windows.Activate(target,game);
+            double returned=sw.Elapsed.TotalMilliseconds;
+            while (!task.IsCompleted && sw.ElapsedMilliseconds<2400) Pump(5);
+            if (!task.IsCompleted || NativeWindows.Minimized(game) || task.Result==ActionKind.Stale)
+                throw new Exception("Failed to restore borderless fixture");
+            Console.WriteLine($"PASS borderless restore returned={returned:F2}ms completed={sw.Elapsed.TotalMilliseconds:F2}ms focus={task.Result} foreground={NativeWindows.ForegroundHandle} target={game.Handle}");
+            if (task.Result!=ActionKind.Active) throw new Exception("Foreground not granted on test desktop");
+        }
+        finally
+        {
+            if (!child.HasExited) {child.CloseMainWindow();child.WaitForExit(2000);}
+            host.Close();
+        }
+    }
+}

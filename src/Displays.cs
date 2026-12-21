@@ -1,0 +1,90 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+
+namespace IDock;
+
+[StructLayout(LayoutKind.Sequential)]
+internal record struct PixelRect(int Left, int Top, int Right, int Bottom)
+{
+    public readonly int Width => Right - Left;
+    public readonly int Height => Bottom - Top;
+    public readonly bool Covers(PixelRect b) => Left <= b.Left && Top <= b.Top && Right >= b.Right && Bottom >= b.Bottom;
+}
+
+internal record Display(nint Handle, PixelRect Bounds, PixelRect Work, bool Primary, double Scale)
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo { public int Size; public PixelRect Bounds, Work; public int Flags; }
+    private delegate bool MonitorCallback(nint monitor, nint dc, nint rect, nint data);
+    [DllImport("user32")] private static extern bool EnumDisplayMonitors(nint dc, nint clip, MonitorCallback callback, nint data);
+    [DllImport("user32")] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [DllImport("user32")] private static extern nint MonitorFromRect(ref PixelRect rect,uint flags);
+
+    internal static GlassInsets ReflectionMargin(PixelRect box,int pixels)
+    {
+        var monitor=MonitorFromRect(ref box,0);
+        var info=new MonitorInfo { Size=Marshal.SizeOf<MonitorInfo>() };
+        if (monitor==0 || !GetMonitorInfo(monitor,ref info)) return default;
+        var bounds=info.Bounds;
+        return new(Math.Clamp(box.Left-bounds.Left,0,pixels),Math.Clamp(box.Top-bounds.Top,0,pixels),
+            Math.Clamp(bounds.Right-box.Right,0,pixels),Math.Clamp(bounds.Bottom-box.Bottom,0,pixels));
+    }
+    [DllImport("shcore")] private static extern int GetDpiForMonitor(nint monitor, int type, out uint x, out uint y);
+    [DllImport("user32")] internal static extern bool GetWindowRect(nint hwnd, out PixelRect rect);
+    [DllImport("user32",EntryPoint="GetWindowLongW")] private static extern int GetStyle(nint hwnd,int index);
+    internal static bool IsTopmost(nint hwnd) => (GetStyle(hwnd,-20)&8)!=0;
+    [DllImport("user32")] internal static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+
+    internal static void RaiseOverlay(nint handle)
+    {
+        // Do not reorder WPF's hidden owner or sibling displays. On a restore
+        // Windows sometimes leaves the layered window at HWND_BOTTOM even
+        // after a successful request. Move to the front of the normal band
+        // before retrying, without activating the Dock.
+        const uint flags=0x213; // NOOWNERZORDER | NOACTIVATE | NOMOVE | NOSIZE
+        SetWindowPos(handle,-1,0,0,0,0,flags);
+        if (IsTopmost(handle)) return;
+        SetWindowPos(handle,0,0,0,0,0,flags);
+        SetWindowPos(handle,-1,0,0,0,0,flags);
+        Timing.Mark(IsTopmost(handle) ? "dock-raised" : "dock-raise-missed",handle);
+    }
+
+    public static Display[] All()
+    {
+        var list = new List<Display>();
+        EnumDisplayMonitors(0, 0, (monitor, _, _, _) =>
+        {
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfo(monitor, ref info))
+            {
+                double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi >= 96 ? dpi / 96d : 1;
+                list.Add(new(monitor, info.Bounds, info.Work, (info.Flags & 1) != 0, scale));
+            }
+            return true;
+        }, 0);
+        return list.OrderByDescending(d => d.Primary).ThenBy(d => d.Handle).ToArray();
+    }
+
+    public int Px(double dip) => (int)Math.Round(dip * Scale);
+
+    public static void Move(Window window, int x, int y, int? width = null, int? height = null)
+    {
+        nint hwnd = new WindowInteropHelper(window).Handle;
+        if (!GetWindowRect(hwnd, out var current)) return;
+        int w = width ?? current.Width, h = height ?? current.Height;
+        if (current.Left != x || current.Top != y || current.Width != w || current.Height != h)
+            SetWindowPos(hwnd, 0, x, y, w, h, 0x14); // SWP_NOACTIVATE | SWP_NOZORDER
+    }
+
+    public (int Top, int Bottom) OccupiedByTray(IEnumerable<Tray> trays)
+    {
+        foreach (var tray in trays)
+        {
+            if (!GetWindowRect(tray.Handle, out var rect) || rect.Left != Bounds.Left || rect.Right != Bounds.Right) continue;
+            if (rect.Top == Bounds.Top && rect.Bottom == Work.Top) return (rect.Height, 0);
+            if (rect.Bottom == Bounds.Bottom && rect.Top == Work.Bottom) return (0, rect.Height);
+        }
+        return default;
+    }
+}

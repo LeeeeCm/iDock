@@ -1,0 +1,157 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Automation;
+using System.Windows.Controls.Primitives;
+
+namespace IDock;
+
+public partial class DockWindow : Window
+{
+    private readonly WindowRouter router = new(new NativeWindows());
+    private DockPlacement? placement;
+    private ContextMenu? menu;
+    private bool busy, closed;
+    private readonly DesktopHost? host;
+    private readonly bool forceReduced;
+    internal event Action? ShowPanelRequested;
+    internal event Action? WindowActivatedFromDock;
+
+    public DockWindow(bool probe, bool reduced) : this(probe, reduced,
+        probe ? _ => Task.FromResult(new ProgramList([])) : ProgramsCatalog.Load) { }
+
+    internal DockWindow(bool probe, bool reduced, Func<CancellationToken, Task<ProgramList>> load, DesktopHost? desktop = null)
+    {
+        host = desktop;
+        forceReduced = reduced;
+        loadPrograms = load;
+        InitializeComponent();
+        Surface.SlidingRoot = Dot.SlidingRoot = Picker.SlidingRoot = Settings.SlidingRoot = Body;
+        shortcuts = InitializeDock(probe, reduced);
+        Loaded+=(_,_)=>ScheduleSections();
+        Sections.SizeChanged+=(_,_)=>ScheduleSections();
+        Settings.IsVisibleChanged += SettingsVisibilityChanged;
+        SizeSlider.GotMouseCapture += (_,_) => PrepareStripEdit();
+        GapSlider.GotMouseCapture += (_,_) => PrepareStripEdit();
+        Dock.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_,_) => StabilizeLayout()),true);
+        Dock.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_,_) => StabilizeLayout()),true);
+        Apply(host?.Preferences ?? new());
+        Timing.Mark(reduced ? "static" : "hover");
+        if (host == null) SourceInitialized += (_, _) => placement = new DockPlacement(this);
+        Deactivated += (_, _) => CheckDeactivation();
+        StateChanged += (_, _) => { if (host != null && WindowState == WindowState.Minimized) WindowState = WindowState.Normal; };
+        Closed += (_, _) =>
+        {
+            closed = true;
+            releaseSettings?.Stop();
+            EndAdjustment();
+            StopLens();
+            StopLoading();
+            if (menu != null) menu.IsOpen = false;
+            placement?.Dispose();
+        };
+    }
+
+    private void TogglePicker(object sender, RoutedEventArgs e) => SetPicker(!Picker.IsVisible || !Picker.IsHitTestVisible);
+
+    internal void SetPicker(bool show, bool desktop = true)
+    {
+        bool switching = show && Picker.IsVisible && Picker.IsHitTestVisible;
+        StopLoading();
+        desktopTab = desktop;
+        Settings.Visibility = Visibility.Collapsed;
+        if (show) Picker.Visibility = Visibility.Visible;
+        SearchBox.Clear();
+        if (show)
+        {
+            ShowPanelRequested?.Invoke();
+            if (!IsActive) Activate();
+            BeginLoad();
+            if (switching) AnimatePage(desktop);
+            else Present(Picker, .5);
+        }
+        else { Dismiss(Picker); Launchpad.Focus(); }
+        Timing.Mark(show ? "picker-open" : "picker-close");
+    }
+
+    private async void Open(Button button, LaunchTarget target, WindowRef? choice = null)
+    {
+        if (busy || closed) return;
+        busy = true;
+        Timing.Mark("input-click");
+        Route route;
+        try { route = await router.Open(target, choice); }
+        catch (Win32Exception ex) { route = new(ActionKind.Error, ex.Message); }
+        finally { busy = false; }
+        if (closed) return;
+        Timing.Mark(route.Kind.ToString());
+        if (route.Kind==ActionKind.Active) WindowActivatedFromDock?.Invoke();
+        if (route.Choices is { } entries)
+        {
+            Choose(button, target, entries);
+            return;
+        }
+        Light.SetResult(route.Error == null);
+        Light.ToolTip = route.Error;
+        AutomationProperties.SetHelpText(button, route.Error ?? "");
+        if (route.Error != null && (route.Kind!=ActionKind.Denied || IsActive))
+        {
+            menu = ThemedMenu(button, PopupSide);
+            menu.Items.Add(new MenuItem { Header = route.Error, IsEnabled = false });
+            menu.IsOpen = true;
+        }
+    }
+
+    private void Choose(Button button, LaunchTarget target, WindowRef[] entries)
+    {
+        // UI Automation can invoke an inactive button. Anchor keyboard focus to this window
+        // before opening the popup so activation does not immediately dismiss it.
+        if (!IsActive) Activate();
+        button.Focus();
+        menu = ThemedMenu(button, PopupSide);
+        menu.Opened += (_, _) => Timing.Mark("choices-open");
+        menu.Closed += (_, _) => Timing.Mark("choices-close");
+        foreach (var entry in entries)
+        {
+            var item = new MenuItem { Header = new TextBlock { Text = $"{entry.Title}  ·  {entry.Pid}",
+                MaxWidth = 380, TextTrimming = TextTrimming.CharacterEllipsis } };
+            AutomationProperties.SetAutomationId(item, $"Window-{entry.Pid}-{entry.Handle}");
+            AutomationProperties.SetName(item, entry.Title);
+            item.Click += (_, _) => Open(button, target, entry);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            if (Dock.CancelInteraction()) return;
+            if (Picker.IsVisible) SetPicker(false);
+            else if (Settings.IsVisible) HideSettings();
+            else if (host == null) Close();
+            else Keyboard.ClearFocus();
+        }
+        else if (Picker.IsVisible && e.Key == Key.Tab && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            e.Handled = true;
+            SetPicker(true, !desktopTab);
+        }
+        else if (Picker.IsVisible && (SearchBox.IsKeyboardFocusWithin || Results.IsKeyboardFocusWithin)
+                 && e.Key is Key.Up or Key.Down or Key.Enter)
+        {
+            e.Handled = true;
+            Navigate(e.Key);
+        }
+        else base.OnPreviewKeyDown(e);
+    }
+
+    private void ExitDock(object sender, RoutedEventArgs e)
+    {
+        if (host != null) host.Exit();
+        else Close();
+    }
+}

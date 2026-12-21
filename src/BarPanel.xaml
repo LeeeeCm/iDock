@@ -1,0 +1,52 @@
+<Window x:Class="IDock.BarPanel" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:local="clr-namespace:IDock" WindowStyle="None" ResizeMode="NoResize"
+ ShowInTaskbar="False" Topmost="True" Background="Transparent" AllowsTransparency="True"
+ FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="13" Width="366"
+ SizeToContent="Height" UseLayoutRounding="True" Foreground="{DynamicResource Ink}"
+ KeyboardNavigation.TabNavigation="Cycle">
+ <Window.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.MergedDictionaries><local:DockResources/></ResourceDictionary.MergedDictionaries>
+   <Style TargetType="Button" BasedOn="{StaticResource ToolButton}"/>
+   <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="local:GlassPanel.LocalContrast" Value="True"/></Style>
+  </ResourceDictionary>
+ </Window.Resources>
+ <Grid x:Name="Scene" Background="{x:Null}">
+  <local:GlassPanel x:Name="Sheet" Padding="13,12,13,13" Margin="14,9,14,17" RenderTransformOrigin=".8,0" ShadowRadius="20">
+   <DockPanel>
+    <DockPanel DockPanel.Dock="Top" Margin="2,0,1,9">
+     <Button x:Name="Back" Padding="7" DockPanel.Dock="Left" ToolTip="返回" Click="GoBack" Visibility="Collapsed" FontFamily="Segoe MDL2 Assets">&#xE76B;</Button>
+     <Button x:Name="Dismiss" Padding="7" DockPanel.Dock="Right" ToolTip="关闭" Click="EndPanel" FontFamily="Segoe MDL2 Assets" FontSize="11">&#xE711;</Button>
+     <Button x:Name="Refresh" Padding="7" DockPanel.Dock="Right" ToolTip="刷新" Click="Reload" FontFamily="Segoe MDL2 Assets">&#xE72C;</Button>
+     <TextBlock x:Name="Heading" FontSize="16" FontWeight="SemiBold" Margin="5,0,0,0" VerticalAlignment="Center"/>
+    </DockPanel>
+    <Border x:Name="PowerStrip" DockPanel.Dock="Bottom" Visibility="Collapsed" Height="48"
+            Margin="0,8,0,0" CornerRadius="13" Padding="4" Background="{DynamicResource Hover}">
+     <Grid>
+      <UniformGrid x:Name="PowerChoices" Columns="3">
+       <Button x:Name="LockSession" Click="LockClick" AutomationProperties.Name="锁定" Padding="4">
+        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72E;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="锁定"/></StackPanel>
+       </Button>
+       <Button x:Name="RestartSession" Click="RestartClick" AutomationProperties.Name="重启" Padding="4">
+        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE777;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="重启"/></StackPanel>
+       </Button>
+       <Button x:Name="ShutDownSession" Click="ShutDownClick" AutomationProperties.Name="关机" Padding="4">
+        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE7E8;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="关机"/></StackPanel>
+       </Button>
+      </UniformGrid>
+      <DockPanel x:Name="PowerPrompt" Visibility="Collapsed">
+       <Button x:Name="ConfirmPower" Click="ConfirmClick" DockPanel.Dock="Left" Background="{DynamicResource Selection}" Padding="9,4"/>
+       <Button x:Name="CancelPower" Click="CancelPowerClick" DockPanel.Dock="Right" Padding="9,4">取消</Button>
+       <TextBlock x:Name="PowerMessage" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Center" Margin="5,0" FontSize="12"/>
+      </DockPanel>
+     </Grid>
+    </Border>
+    <ScrollViewer x:Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="476">
+     <StackPanel x:Name="Rows"/>
+    </ScrollViewer>
+   </DockPanel>
+  </local:GlassPanel>
+ </Grid>
+</Window>

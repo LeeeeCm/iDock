@@ -1,0 +1,32 @@
+<Application x:Class="IDock.App"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <Application.Resources>
+  <Style TargetType="ToolTip">
+   <Setter Property="HasDropShadow" Value="False"/>
+   <Setter Property="FontFamily" Value="Segoe UI Variable Text, Microsoft YaHei UI"/>
+   <Setter Property="FontSize" Value="12.5"/>
+   <Setter Property="FontWeight" Value="Medium"/>
+   <Setter Property="Foreground" Value="#FFF9FAFC"/>
+   <Setter Property="Background" Value="#EE262831"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ToolTip">
+      <Border Margin="9,8,9,10" Padding="11,5" CornerRadius="10" Background="{TemplateBinding Background}"
+              BorderThickness=".7" BorderBrush="#35FFFFFF" MaxWidth="320">
+       <Border.Effect><DropShadowEffect ShadowDepth="2" BlurRadius="9" Opacity=".24" Color="#121521"/></Border.Effect>
+       <TextBlock Text="{TemplateBinding Content}" TextTrimming="CharacterEllipsis"
+                  Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
+      </Border>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+   <Style.Triggers>
+    <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="True">
+     <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.InfoBrushKey}}"/>
+     <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.InfoTextBrushKey}}"/>
+    </DataTrigger>
+   </Style.Triggers>
+  </Style>
+ </Application.Resources>
+</Application>

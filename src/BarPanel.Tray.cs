@@ -1,0 +1,261 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace IDock;
+
+internal partial class BarPanel
+{
+    [DllImport("user32")] private static extern uint GetDoubleClickTime();
+    private readonly Dictionary<string,Button> trayTiles=[];
+    internal IEnumerable<Button> TrayButtons => trayTiles.Values;
+    private Button? lastTrayClick;
+    private long clickedAt;
+    private Button? recentlyUpdated;
+    private Action? stopTray;
+    private Button? pressedTray;
+    private bool secondPress;
+    private long showUntil;
+
+    private void DetachTray()
+    {
+        stopTray?.Invoke();
+        stopTray=null;
+        pressedTray=lastTrayClick=null;
+        recentlyUpdated=null;
+        trayTiles.Clear();
+    }
+
+    private async void TrayPage(CancellationToken token)
+    {
+        var source=new TrayItems(host.Imports);
+        var grid=new UniformGrid { Columns=5,Margin=new Thickness(1,0,1,4) };
+        var status=Label("正在读取托盘…",12,.84);
+        status.TextAlignment=TextAlignment.Center;
+        status.Margin=new Thickness(8,4,8,3);
+        Rows.Children.Add(grid);
+        Rows.Children.Add(status);
+        var service=host.Notifications;
+        List<TrayItems.Entry> fallback=[];
+        var changes=new TrayItems.Changes();
+        HashSet<string>? covered=null;
+        void Redraw()
+        {
+            if (token.IsCancellationRequested) return;
+            var entries=service==null ? fallback : source.Merge(fallback,service.Snapshot());
+            UpdateTray(grid,status,entries);
+        }
+        if (service!=null)
+        {
+            service.Changed+=Redraw;
+            stopTray=()=>service.Changed-=Redraw;
+            if (service.Snapshot().Length>0) Redraw();
+        }
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var entries=await Task.Run(()=>source.Read(covered),token).ConfigureAwait(false);
+                var unresolved=await Dispatcher.InvokeAsync(()=>
+                {
+                    if (token.IsCancellationRequested) return Array.Empty<TrayItems.Entry>();
+                    if (entries!=null) { fallback=entries; Redraw(); }
+                    else if (trayTiles.Count==0) status.Text="暂时无法读取托盘";
+                    var current=TrayButtons.Select(b=>(TrayItems.Entry)b.Tag).ToArray();
+                    covered=current.Where(t=>t.Live?.Image!=null && t.PreviousKey!=null).Select(t=>t.PreviousKey!).ToHashSet();
+                    return current.Where(t=>t.Live==null).ToArray();
+                },DispatcherPriority.Background,token);
+                if (service!=null && entries is { Count:>0 } && !token.IsCancellationRequested)
+                    service.CheckMessageOnly(entries);
+                await changes.Wait(unresolved,token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally { await Task.Run(changes.Dispose).ConfigureAwait(false); }
+    }
+
+    private void UpdateTray(UniformGrid grid,TextBlock status,List<TrayItems.Entry> entries)
+    {
+        var live=entries.Select(e=>e.Key).ToHashSet();
+        foreach (var entry in entries)
+        {
+            if (entry.PreviousKey is not string previous || trayTiles.ContainsKey(entry.Key) ||
+                live.Contains(previous) || !trayTiles.Remove(previous,out var button)) continue;
+            trayTiles[entry.Key]=button;
+            AutomationProperties.SetAutomationId(button,"TrayItem-"+entry.Key);
+        }
+        foreach (var key in trayTiles.Keys.Where(k=>!live.Contains(k)).ToArray())
+        {
+            grid.Children.Remove(trayTiles[key]);
+            trayTiles.Remove(key);
+        }
+        for(int index=0;index<entries.Count;index++)
+        {
+            var entry=entries[index];
+            if (!trayTiles.TryGetValue(entry.Key,out var tile))
+            {
+                trayTiles[entry.Key]=tile=TrayTile(status);
+                AutomationProperties.SetAutomationId(tile,"TrayItem-"+entry.Key);
+                if (Motion) tile.BeginAnimation(OpacityProperty,Ease(.15,1,145));
+            }
+            var old=tile.Tag as TrayItems.Entry;
+            if (old==null || entry.Icon!=old.Icon || entry.Name!=old.Name || entry.Path!=old.Path ||
+                old.Live?.Target!=entry.Live?.Target || old.PreviousKey!=entry.PreviousKey)
+            {
+                if (old!=null && (old.Icon!=entry.Icon || old.Name!=entry.Name))
+                {
+                    recentlyUpdated=tile;
+                    showUntil=Environment.TickCount64+2000;
+                    if (Motion && old.Name!=entry.Name) tile.BeginAnimation(OpacityProperty,Ease(.68,1,180));
+                }
+                tile.Tag=entry;
+                tile.ToolTip=entry.Name;
+                AutomationProperties.SetName(tile,entry.Name);
+                AutomationProperties.SetItemStatus(tile,entry.Live!=null ? "应用直接回调" : "Windows 兼容入口");
+                if (entry.Icon==null || old?.Icon!=entry.Icon) tile.Content=TrayArtwork(entry);
+            }
+            if (grid.Children.IndexOf(tile)==index) continue;
+            grid.Children.Remove(tile);
+            grid.Children.Insert(index,tile);
+        }
+        string heading=entries.Count==0 ? "系统托盘" : $"系统托盘  ·  {entries.Count}";
+        if (Heading.Text!=heading) Heading.Text=heading;
+        TrayStatus(status);
+    }
+
+    private static FrameworkElement TrayArtwork(TrayItems.Entry entry)
+    {
+        if (entry.Icon==null) return Label(System.Globalization.StringInfo.GetNextTextElement(entry.Name.Trim()),16);
+        // Respect brand colours. Only recolour transparent, single-ink glyphs
+        // using the same local glass contrast resource as their button.
+        if (entry.Icon is System.Windows.Media.Imaging.BitmapSource bitmap && IsStencil(bitmap))
+        {
+            var stencil=new Border { Width=24,Height=24,OpacityMask=new ImageBrush(bitmap) { Stretch=Stretch.Uniform } };
+            stencil.SetResourceReference(BackgroundProperty,"Ink");
+            return stencil;
+        }
+        return new Image { Source=entry.Icon,Width=24,Height=24,Stretch=Stretch.Uniform };
+    }
+
+    private static bool IsStencil(System.Windows.Media.Imaging.BitmapSource source)
+    {
+        if (source.PixelWidth>128 || source.PixelHeight>128) return false;
+        var bitmap=new System.Windows.Media.Imaging.FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
+        var pixels=new uint[bitmap.PixelWidth*bitmap.PixelHeight];
+        bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0);
+        int dark=0,light=0,visible=0;
+        foreach (uint p in pixels)
+        {
+            if (p>>24<80) continue;
+            visible++;
+            uint r=(p>>16)&255,g=(p>>8)&255,b=p&255;
+            if (Math.Max(r,Math.Max(g,b))<72) dark++;
+            if (Math.Min(r,Math.Min(g,b))>183) light++;
+        }
+        return visible>0 && visible<pixels.Length*.9 && Math.Max(dark,light)>=visible*.96;
+    }
+
+    private void TrayStatus(TextBlock status)
+    {
+        var target=trayTiles.Values.FirstOrDefault(b=>b.IsMouseOver) ??
+            trayTiles.Values.FirstOrDefault(b=>b.IsKeyboardFocused);
+        if (target==null && Environment.TickCount64<showUntil && recentlyUpdated?.Parent!=null)
+            target=recentlyUpdated;
+        status.Text=target?.Tag is TrayItems.Entry entry ? entry.Name.ReplaceLineEndings("  ") :
+            trayTiles.Count==0 ? "Windows 暂未提供托盘图标" : "右键打开应用菜单";
+    }
+
+    private Button TrayTile(TextBlock status)
+    {
+        var button=new Button { Height=51,Padding=new Thickness(3),Margin=new Thickness(2,1,2,1),
+            RenderTransformOrigin=new Point(.5,.5), RenderTransform=new ScaleTransform() };
+        RenderOptions.SetBitmapScalingMode(button,BitmapScalingMode.HighQuality);
+        void Highlight()
+        {
+            TrayStatus(status);
+            if (!Motion) return;
+            var scale=(ScaleTransform)button.RenderTransform;
+            double end=button.IsMouseOver || button.IsKeyboardFocused ? 1.1 : 1;
+            double start=scale.ScaleX;
+            scale.ScaleX=scale.ScaleY=end;
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty,Ease(start,end,125));
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty,Ease(start,end,125));
+        }
+        button.MouseEnter+=(_,_)=>Highlight();
+        button.MouseLeave+=(_,_)=>Highlight();
+        button.IsKeyboardFocusedChanged+=(_,_)=>Highlight();
+        button.PreviewMouseLeftButtonDown+=(_,e)=>
+        {
+            if (button.Tag is not TrayItems.Entry { Live:{ } item } || closing) return;
+            // Use WPF's system click count, plus the identity of the tile.
+            secondPress=e.ClickCount%2==0 && lastTrayClick==button;
+            pressedTray=SendTray(button,item,secondPress ? 0x203 : 0x201) ? button : null;
+        };
+        button.Click+=(_,_)=>InvokeTray(button,false);
+        button.PreviewMouseRightButtonUp+=(_,e)=>{ e.Handled=true; InvokeTray(button,true); };
+        button.PreviewKeyDown+=(_,e)=>
+        {
+            if (e.Key==Key.Apps || e.Key==Key.F10 && Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            { e.Handled=true; InvokeTray(button,true); }
+        };
+        return button;
+    }
+
+    private bool SendTray(Button tile,TrayService.Item item,int code)
+    {
+        var pos=tile.PointToScreen(new Point(tile.ActualWidth/2,tile.ActualHeight/2));
+        if (tile.IsMouseOver && EdgeBehavior.GetCursorPos(out var mouse)) pos=new Point(mouse.X,mouse.Y);
+        return host.Notifications?.Send(item,code,(int)pos.X,(int)pos.Y)==true;
+    }
+
+    private async void InvokeTray(Button button,bool context)
+    {
+        if (closing || button.Tag is not TrayItems.Entry entry) return;
+        var token=lifetime.Token;
+        long now=Environment.TickCount64;
+        bool pressed=!context && pressedTray==button;
+        bool twice=!context && (entry.Live!=null ? pressed && secondPress :
+            button==lastTrayClick && now-clickedAt<=GetDoubleClickTime());
+        pressedTray=null;
+        lastTrayClick=context || twice ? null : button;
+        clickedAt=now;
+        TrayMenuSkin? menu=null;
+        if (context && EdgeBehavior.GetCursorPos(out var pointer))
+        {
+            menu=new TrayMenuSkin(host.Preferences,Motion,Resources["GlassScene"] as GlassPanel.Scene);
+            menu.Follow(new(pointer.X-12,pointer.Y-12,pointer.X+13,pointer.Y+13),entry.Live?.Target.Pid??0);
+        }
+        try
+        {
+            bool ok;
+            if (entry.Live is { } item)
+            {
+                if (context) ok=SendTray(button,item,0x204) && SendTray(button,item,0x205);
+                else if (pressed) ok=SendTray(button,item,0x202);
+                else if (item.Target.Version>=3) ok=SendTray(button,item,0x401); // NIN_KEYSELECT
+                else ok=SendTray(button,item,0x201) && SendTray(button,item,0x202);
+            }
+            else ok=twice ? await entry.Restore() : await Task.Run(context ? entry.Context : entry.Invoke);
+            if (token.IsCancellationRequested) return;
+            if (!ok)
+            {
+                if (twice) ExitPanel();
+                else dock.Report(false);
+                return;
+            }
+            if (!context && !twice)
+            {
+                await Task.Delay((int)GetDoubleClickTime(),token);
+                if (lastTrayClick!=button || clickedAt!=now) return;
+            }
+            ExitPanel();
+        }
+        catch (OperationCanceledException) { }
+        finally { menu?.Finish(); }
+    }
+}

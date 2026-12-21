@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="iDock">
+  <defs>
+    <linearGradient id="base" x1="25%" y1="0%" x2="70%" y2="100%">
+      <stop stop-color="#56728c"/>
+      <stop offset=".46" stop-color="#22374e"/>
+      <stop offset="1" stop-color="#0b1729"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".83" cy=".87" r=".75" gradientTransform="translate(0 .1972) scale(1 .7733)">
+      <stop stop-color="#3094ac" stop-opacity=".557"/>
+      <stop offset="1" stop-color="#3094ac" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#base)" stroke="#7da7c5" stroke-opacity=".5" stroke-width="2"/>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#light)"/>
+  <rect x="9" y="9" width="238" height="238" rx="53" fill="none" stroke="#d6f2ff" stroke-opacity=".275" stroke-width="2.5"/>
+  <path transform="translate(31.8 99.4) scale(5.2)" fill="#4fd4fe" fill-opacity=".094" stroke="#f4fcff" stroke-width="2.45" stroke-linejoin="round"
+        d="M4 1H21Q24 1 24 4V7Q24 10 21 10H4Q1 10 1 7V4Q1 1 4 1Z M30 1H34Q36 1 36 3V8Q36 10 34 10H30Q28 10 28 8V3Q28 1 30 1Z"/>
+</svg>

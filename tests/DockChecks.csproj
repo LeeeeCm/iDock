@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>../src/app.manifest</ApplicationManifest>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Controls/**/*.cs;Preferences/**/*.cs;Perf/**/*.cs"/>
+    <Page Remove="Controls/**/*.xaml;Preferences/**/*.xaml"/>
+    <ProjectReference Include="../src/iDock.csproj"/>
+  </ItemGroup>
+</Project>
