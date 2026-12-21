@@ -64,7 +64,7 @@ internal sealed partial class NativeWindows
         try
         {
             if (path.Length >= 3 && path[1] == ':' && new DriveInfo(path[..3]).DriveType == DriveType.Fixed &&
-                ShellArtwork.Load(path) is { PixelWidth: >=48 } artwork) return artwork;
+                ShellArtwork.Load(path,minimumSourceSize:48) is { } artwork) return artwork;
             if (hwnd != 0) SendMessageTimeout(hwnd, 0x7F, 1, 0, 0x22, 45, out icon); // WM_GETICON, ICON_BIG
             if (icon == 0 && path.Length >= 3 && path[1] == ':' &&
                 new DriveInfo(path[..3]).DriveType == DriveType.Fixed &&
