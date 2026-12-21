@@ -29,6 +29,15 @@ internal sealed class DesktopHost : IDisposable
     private StartKey? startKey;
     private AppTray? appTray;
     internal UpdateSession Updates { get; } = new();
+    private readonly LoginStartup? loginStartup;
+    internal LoginStartup.State StartupState { get; private set; } = new(false,false,"预览模式不更改启动项");
+
+    internal void RefreshStartup(bool? enable=null)
+    {
+        if (disposed || loginStartup==null) return;
+        StartupState=enable.HasValue ? loginStartup.Set(enable.Value) : loginStartup.Read();
+        foreach (var screen in screens) screen.Dock.RefreshStartup();
+    }
     internal TrayService? Notifications { get; private set; }
     internal Func<SessionAction,Task<bool>> SessionCommand { get; }
     private WindowTarget? windowTarget;
@@ -55,6 +64,7 @@ internal sealed class DesktopHost : IDisposable
     {
         this.reduced = reduced;
         Preview = preview;
+        if (!preview) loginStartup=LoginStartup.ForUser();
         SessionCommand=sessionCommand??SessionCommands.Execute;
         store = preview ? null : preferencesStore??PreferencesStore.User();
         Preferences = store?.Load() ?? new();

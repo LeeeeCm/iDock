@@ -18,17 +18,28 @@
         </Directory>
       </Directory>
     </StandardDirectory>
+    <Property Id="IDOCK_LOGIN_DISABLED">
+      <RegistrySearch Id="ReadLoginPreference" Root="HKCU" Key="Software\iDock\Preferences" Name="LoginDisabled" Type="raw" />
+    </Property>
+    <StandardDirectory Id="StartupFolder" />
     <StandardDirectory Id="DesktopFolder" />
     <StandardDirectory Id="ProgramMenuFolder" />
     <Feature Id="Main" Title="iDock" Level="1">
       <ComponentRef Id="Links" />
+      <ComponentRef Id="LoginLink" />
       <ComponentGroupRef Id="Payload" />
     </Feature>
+    <Component Id="LoginLink" Directory="AppFiles" Guid="DE4AB8CC-AC33-4BA7-A125-5C850F63F727" Condition="NOT IDOCK_LOGIN_DISABLED" Transitive="yes">
+      <RegistryValue Root="HKCU" Key="Software\iDock\Installer" Name="LoginLink" Type="integer" Value="1" KeyPath="yes" />
+      <Shortcut Id="LoginShortcut" Directory="StartupFolder" Name="iDock" Target="[AppFiles]iDock.exe" Arguments="--replace" WorkingDirectory="AppFiles" Icon="iDock.ico" />
+    </Component>
     <Component Id="Links" Directory="AppFiles" Guid="A02A88C5-BB10-4853-9693-DBA934FD6FE9">
       <RegistryValue Root="HKCU" Key="Software\iDock\Installer" Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes" />
       <Shortcut Id="Desktop" Directory="DesktopFolder" Name="iDock" Target="[AppFiles]iDock.exe" Arguments="--replace" WorkingDirectory="AppFiles" Icon="iDock.ico" />
       <Shortcut Id="Programs" Directory="ProgramMenuFolder" Name="iDock" Target="[AppFiles]iDock.exe" Arguments="--replace" WorkingDirectory="AppFiles" Icon="iDock.ico" />
       <Shortcut Id="Preview" Directory="ProgramMenuFolder" Name="iDock 预览" Target="[AppFiles]iDock.exe" Arguments="--preview" WorkingDirectory="AppFiles" Icon="iDock.ico" />
+      <!-- Users can enable the login shortcut after opting out at install time. -->
+      <RemoveFile Id="RemoveLoginLink" Directory="StartupFolder" Name="iDock.lnk" On="uninstall" />
       <RemoveFolder Id="RemoveLang" Directory="Chinese" On="uninstall" />
       <RemoveFolder Id="RemoveApp" Directory="AppFiles" On="uninstall" />
       <RemoveFolder Id="RemoveRoot" Directory="INSTALLFOLDER" On="uninstall" />
@@ -40,7 +51,7 @@
       <Dialog Id="Welcome" Width="330" Height="179" Title="安装 iDock">
         <Control Id="Logo" Type="Icon" X="19" Y="17" Width="34" Height="34" Text="iDock.ico" IconSize="32" FixedSize="yes" />
         <Control Id="Heading" Type="Text" X="59" Y="20" Width="255" Height="24" Text="{\Title}iDock  [ProductVersion]" />
-        <Control Id="Body" Type="Text" X="20" Y="60" Width="290" Height="36" Text="仅为当前用户安装。安装后可从桌面启动，或从开始菜单选择“iDock 预览”。不会自动启动。" />
+        <Control Id="Body" Type="Text" X="20" Y="60" Width="290" Height="36" Text="默认在当前用户登录时启动 iDock。可在控制中心关闭开机自启动，更新时保留选择。" />
         <Control Id="Rescue" Type="Text" X="20" Y="100" Width="290" Height="29" Text="启动后按 Ctrl + Alt + Shift + D 可恢复系统任务栏。更新或卸载前请先退出 iDock。" />
         <Control Id="Go" Type="PushButton" X="176" Y="143" Width="62" Height="22" Default="yes" Text="安装">
           <Publish Event="EndDialog" Value="Return" />

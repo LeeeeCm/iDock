@@ -205,6 +205,7 @@
      <CheckBox x:Name="Magnify" Click="ToggleMotion" Content="悬停放大"/>
      <CheckBox x:Name="MenuSwitch" Click="ToggleTopBar" Content="顶部菜单栏"/>
      <CheckBox x:Name="ReplaceSwitch" Click="ToggleReplacement" Content="替换 Windows 任务栏"/>
+     <CheckBox x:Name="StartAtLogin" Checked="StartAtLoginChanged" Unchecked="StartAtLoginChanged" Content="开机自启动" AutomationProperties.Name="开机自启动"/>
      <TextBlock x:Name="Explanation" FontSize="12" Opacity=".82" TextWrapping="Wrap" Margin="6,5,6,11"/>
      </StackPanel>
      <StackPanel x:Name="BehaviorPage" Visibility="Collapsed" Margin="0,0,0,10">

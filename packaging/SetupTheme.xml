@@ -13,7 +13,7 @@
     </Page>
     <Page Name="Install">
       <Label X="28" Y="107" Width="-28" Height="32" FontId="2">安装 iDock</Label>
-      <Label X="28" Y="151" Width="-28" Height="54" FontId="0">仅为当前用户安装。安装完成后，双击桌面图标启动，或在开始菜单搜索「iDock 预览」先试用。</Label>
+      <Label X="28" Y="151" Width="-28" Height="54" FontId="0">默认在当前用户登录 Windows 后启动 iDock。可在控制中心关闭「开机自启动」，更新时保留选择。</Label>
       <Label X="28" Y="212" Width="-28" Height="32" FontId="3">更新前请退出 iDock。按 Ctrl + Alt + Shift + D 可恢复系统任务栏。</Label>
       <Button Name="InstallButton" X="-130" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0">安装</Button>
       <Button Name="InstallCancelButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0"><Text>取消</Text><CloseWindowAction/></Button>

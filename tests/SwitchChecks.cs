@@ -39,6 +39,8 @@ internal static class SwitchChecks
             dock.UpdateLayout();
             Verify(dock.Magnify,SystemParameters.ClientAreaAnimation && host.Preferences.Magnify);
             Verify(dock.MenuSwitch,host.Preferences.TopBar);
+            if(!replace && (dock.StartAtLogin.IsEnabled || dock.StartAtLogin.IsChecked!=false))
+                throw new Exception("Preview must not enable or edit startup");
             Verify(dock.ReplaceSwitch,replace);
             Pump(240);
             Verify(dock.ReplaceSwitch,replace);

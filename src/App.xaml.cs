@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -8,7 +9,10 @@ public partial class App : Application
     private Mutex? instance;
     private DesktopHost? desktop;
 
-    protected override void OnStartup(StartupEventArgs e)
+    [DllImport("user32", CharSet=CharSet.Unicode)]
+    private static extern nint FindWindow(string className,string? title);
+
+    protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         bool sample = e.Args is [var arg] && arg.StartsWith("--sample=", StringComparison.Ordinal);
@@ -29,6 +33,16 @@ public partial class App : Application
             if (desktop.Preferences.LowMemory || e.Args.Contains("--low-memory"))
                 System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
             Timing.Mark("software-composition",(long)System.Windows.Media.RenderOptions.ProcessRenderMode);
+            // A login shortcut may run while Explorer is still creating its taskbar.
+            // Normal launches pay no delay. Keep the existing fail-safe if the shell never arrives.
+            if (!preview && FindWindow("Shell_TrayWnd",null)==0)
+            {
+                var end=Environment.TickCount64+10000;
+                var trays=new ExplorerTrays();
+                while (Environment.TickCount64<end && !trays.Visible().Any(bar=>bar.Primary))
+                    await Task.Delay(200);
+                if (Dispatcher.HasShutdownStarted) return;
+            }
             desktop.Start(!preview);
             desktop.RegisterIcon();
             return;

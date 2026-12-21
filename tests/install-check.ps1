@@ -13,4 +13,8 @@ foreach($file in "$dir/Programs/iDock.lnk","$dir/Startup/iDock.lnk") {
 }
 & $install -TestRoot $dir.FullName -Remove
 if ((Test-Path "$dir/Programs/iDock.lnk") -or (Test-Path "$dir/Startup/iDock.lnk") -or !(Test-Path $target)) { throw 'Disconnect failed' }
-'PASS install, re-install, shortcuts and disconnect using fixture roots'
+New-Item -ItemType File -Path "$dir/LoginDisabled" | Out-Null
+& $install -TestRoot $dir.FullName
+if ((Test-Path -LiteralPath "$dir/Startup/iDock.lnk") -or !(Test-Path -LiteralPath "$dir/Programs/iDock.lnk")) { throw 'Opt-out ignored' }
+& $install -TestRoot $dir.FullName -Remove
+'PASS install, re-install, shortcuts, opt-out and disconnect using fixture roots'

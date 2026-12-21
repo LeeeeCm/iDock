@@ -8,5 +8,7 @@ dotnet build tests/DockChecks.csproj -c Release -p:UseSharedCompilation=false
 if($LASTEXITCODE){throw 'Build failed'}
 & tests/bin/Release/net8.0-windows/DockChecks.exe --update-signature
 if($LASTEXITCODE){throw 'Signature tests failed'}
+& tests/bin/Release/net8.0-windows/DockChecks.exe --login-startup
+if($LASTEXITCODE){throw 'Startup switch tests failed'}
 dotnet run --project tests/Controls/IDock.Controls.Tests.csproj -c Release
 if($LASTEXITCODE){throw 'Dock control checks failed'}

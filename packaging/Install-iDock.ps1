@@ -14,6 +14,10 @@ if ($TestRoot) {
 if (!$programs -or !$startup -or !$homeDir) { throw 'Cannot locate user folders.' }
 $base=Join-Path $homeDir 'Programs\iDock'
 $links=@((Join-Path $programs 'iDock.lnk'),(Join-Path $startup 'iDock.lnk'))
+$disabled=if ($TestRoot) { Test-Path -LiteralPath (Join-Path $root 'LoginDisabled') } else {
+    (Get-ItemProperty -LiteralPath 'HKCU:\Software\iDock\Preferences' -ErrorAction SilentlyContinue).LoginDisabled -eq '1'
+}
+if ($disabled -and !$Remove) { $links=@($links[0]) }
 $flag='iDock desktop v1'
 $shell=New-Object -ComObject WScript.Shell
 foreach($file in $links) {
@@ -53,4 +57,4 @@ foreach($file in $links) {
     $check=$shell.CreateShortcut($file)
     if ($check.TargetPath -ne $exe -or $check.Arguments -ne '--replace') { throw "Shortcut verification failed: $file" }
 }
-"Installed for this user. Open iDock from Start, or sign in again to use it. Path $exe"
+"Installed for this user. Open iDock from Start. Path $exe"

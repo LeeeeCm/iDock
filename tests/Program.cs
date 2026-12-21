@@ -80,6 +80,7 @@ class Checks
             Environment.ExitCode=guardApp.Run();
             return;
         }
+        if (args is ["--login-startup"]) { LoginStartupChecks.Run(); return; }
         if (args is ["--update-signature"]) { UpdateChecks.Run(); return; }
         if (args is ["--verify-update",var version,var notes,var file])
         { UpdateChecks.Release(version,notes,file).GetAwaiter().GetResult(); return; }

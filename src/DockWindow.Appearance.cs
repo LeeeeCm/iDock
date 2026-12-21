@@ -126,7 +126,7 @@ public partial class DockWindow
         MenuSwitch.IsEnabled = host != null;
         ReplaceSwitch.IsEnabled = host is { Preview: false };
         ReplaceSwitch.IsChecked = host?.Replacing == true;
-        Explanation.Text = host?.Message ?? "仅本次运行生效，退出后恢复 Windows 任务栏。";
+        RefreshStartup();
         applying = false;
     }
 
@@ -202,6 +202,25 @@ public partial class DockWindow
     private void ToggleTopBar(object sender, RoutedEventArgs e) => Change(preferences with { TopBar = MenuSwitch.IsChecked == true });
     private void ToggleReplacement(object sender, RoutedEventArgs e) => host?.ToggleReplacement();
 
+    internal void RefreshStartup()
+    {
+        var state=host?.StartupState ?? new LoginStartup.State(false,false);
+        StartAtLogin.IsEnabled=state.Editable;
+        StartAtLogin.IsChecked=state.Enabled;
+        StartAtLogin.ToolTip=state.Help ?? "登录 Windows 后自动启动 iDock";
+        System.Windows.Automation.AutomationProperties.SetHelpText(StartAtLogin,(string)StartAtLogin.ToolTip);
+        Explanation.Text=state.Editable && state.Help!=null ? state.Help : host?.Message ?? "仅本次运行生效，退出后恢复 Windows 任务栏。";
+    }
+
+    // UI Automation can change IsChecked without raising Click. Refreshes from
+    // other monitors must not register a second shortcut.
+    private void StartAtLoginChanged(object sender,RoutedEventArgs e)
+    {
+        if (host is not { Preview:false, StartupState.Editable:true } || !IsLoaded) return;
+        bool enabled=((CheckBox)sender).IsChecked==true;
+        if (enabled!=host.StartupState.Enabled) host.RefreshStartup(enabled);
+    }
+
     private void HideSettings()
     {
         Dismiss(Settings);
@@ -218,6 +237,7 @@ public partial class DockWindow
 
     internal void OpenSettings()
     {
+        host?.RefreshStartup();
         ShowPanelRequested?.Invoke();
         if (Picker.IsVisible) { SetPicker(false); Picker.Visibility = Visibility.Collapsed; }
         if (!IsActive) Activate();
