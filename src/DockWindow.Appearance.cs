@@ -211,7 +211,9 @@ public partial class DockWindow
     internal void CollapsePanels()
     {
         if (Picker.IsVisible) SetPicker(false);
-        if (Settings.IsVisible) HideSettings();
+        // A deferred Deactivated callback can run while the settings fade is in
+        // progress. Never move focus back to the Dock during a panel handoff.
+        if (Settings.IsVisible) Dismiss(Settings);
     }
 
     internal void OpenSettings()
@@ -220,12 +222,19 @@ public partial class DockWindow
         if (Picker.IsVisible) { SetPicker(false); Picker.Visibility = Visibility.Collapsed; }
         if (!IsActive) Activate();
         Options(false);
-        PrepareSettings();
+        if (host?.Replacing==true) PrepareSettings();
         Present(Settings, .9);
         if (settingsWindow is { } pane)
         {
-            PositionSettings();
-            pane.Show();
+            if (!pane.IsVisible)
+            {
+                pane.Opacity=0;
+                PositionSettings();
+                pane.Show();
+                pane.UpdateLayout();
+                PositionSettings();
+                pane.Opacity=1;
+            }
             pane.Activate();
             PositionSettings();
         }
@@ -260,6 +269,20 @@ public partial class DockWindow
     }
     private void RevealDesktop(object sender, RoutedEventArgs e) => SystemAction(ShellKey.Desktop);
     private BarPanel? trayPanel;
+    internal bool CloseStart()
+    {
+        if (trayPanel is not { ShowingStart:true }) return false;
+        trayPanel.DismissStart();
+        return true;
+    }
+
+    internal void ShowStart()
+    {
+        var origin=NativeWindows.StartOrigin(NativeWindows.ForegroundHandle);
+        ShowPanelRequested?.Invoke();
+        OpenDockPanel(Start,PanelPage.Start);
+        if (trayPanel!=null) trayPanel.StartOrigin=origin;
+    }
     internal void UpdatePopupOptics(GlassPanel.Scene context)
     {
         if (trayPanel!=null) trayPanel.Resources["GlassScene"]=context;
@@ -271,6 +294,11 @@ public partial class DockWindow
         if (host == null) return;
         CollapsePanels();
         if (trayPanel?.Anchor == anchor && trayPanel.IsHitTestVisible) { trayPanel.ExitPanel(); return; }
+        if (trayPanel?.Anchor == anchor && trayPanel.IsVisible)
+        {
+            trayPanel.Retarget(anchor,page);
+            return;
+        }
         trayPanel?.ExitPanel();
         var panel = trayPanel = new BarPanel(null, anchor, this, host);
         panel.Closed += (_, _) => { if (trayPanel==panel) trayPanel=null; };

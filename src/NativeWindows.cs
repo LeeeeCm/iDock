@@ -79,6 +79,21 @@ internal sealed partial class NativeWindows : IWindows
 
     internal static nint ForegroundHandle => GetForegroundWindow();
 
+    internal static WindowRef? StartOrigin(nint handle)
+    {
+        if (handle==0 || GetWindowThreadProcessId(handle,out int pid)==0 || pid==Environment.ProcessId ||
+            !IsWindowVisible(handle) || IsIconic(handle)) return null;
+        using var process=OpenProcess(0x1000,false,pid);
+        if (process.IsInvalid || !GetProcessTimes(process,out long born,out _,out _,out _)) return null;
+        return new(handle,pid,born,string.Empty);
+    }
+
+    internal static void ReturnFromStart(WindowRef? origin,nint panel)
+    {
+        if (origin!=null && SameWindow(origin,StartOrigin(origin.Handle)) && ForegroundHandle==panel)
+            SetForegroundWindow(origin.Handle);
+    }
+
     public Task<ActionKind> Activate(LaunchTarget target, WindowRef selected)
     {
         var handle=selected.Handle;

@@ -81,16 +81,7 @@
        <Button x:Name="AppsTab" ToolTip="搜索应用" Click="ShowPrograms" FontWeight="SemiBold">应用</Button>
       </StackPanel>
      </DockPanel>
-     <Border Background="{DynamicResource Hover}" CornerRadius="9" Margin="0,0,0,8">
-      <DockPanel>
-       <TextBlock FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" Margin="13,0,0,0">&#xE721;</TextBlock>
-       <Grid>
-        <TextBox x:Name="SearchBox" AutomationProperties.Name="搜索" ToolTip="搜索" Padding="9,8" FontSize="14" BorderThickness="0"
-                 TextChanged="FilterChanged" Background="Transparent" Foreground="{DynamicResource Ink}" CaretBrush="{DynamicResource Ink}"/>
-        <TextBlock x:Name="Hint" Margin="11,0,0,0" Opacity=".68" VerticalAlignment="Center" IsHitTestVisible="False"/>
-       </Grid>
-      </DockPanel>
-     </Border>
+     <local:SearchInput x:Name="SearchBox" AutomationProperties.Name="搜索" ToolTip="搜索" TextChanged="FilterChanged" Margin="0,0,0,8"/>
      <ListBox x:Name="Results" Background="Transparent" BorderThickness="0" Height="266"
               AutomationProperties.Name="菜单项目" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
               VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0" KeyboardNavigation.TabNavigation="Once">

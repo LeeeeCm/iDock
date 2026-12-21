@@ -36,14 +36,25 @@ internal static class ShellCommands
         _ => throw new ArgumentOutOfRangeException(nameof(key))
     };
 
-    // Only called by a user-invoked button/menu command. No keyboard hook.
+    private static Input Press(ushort key, uint flags) => new()
+    {
+        Type = 1, Key = new() { Key = key, Flags = flags | (key is 0x5B or 0x5C ? 1u : 0u) }
+    };
+
+    // Leave Win-down and every chord untouched. Only for a completed solo tap,
+    // precede the matching release with an unassigned key so Explorer doesn't
+    // also open Start. If injection is blocked, let the original release through.
+    internal static bool ReleaseStartKey(ushort key)
+    {
+        Input[] keys = [Press(0xE8,0), Press(0xE8,2), Press(key,2)];
+        uint sent=SendInput(3,keys,Marshal.SizeOf<Input>());
+        if (sent==1) SendInput(1,[keys[1]],Marshal.SizeOf<Input>());
+        return sent==3;
+    }
+
     public static bool Invoke(ShellKey action)
     {
         if (new[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }.Any(k => GetAsyncKeyState(k) < 0)) return false;
-        static Input Press(ushort key, uint flags) => new()
-        {
-            Type = 1, Key = new() { Key = key, Flags = flags | (key == 0x5B ? 1u : 0u) }
-        };
         var (mod, key) = Chord(action);
         Input[] keys = [Press(mod, 0), Press(key, 0), Press(key, 2), Press(mod, 2)];
         var count = SendInput(4, keys, Marshal.SizeOf<Input>());

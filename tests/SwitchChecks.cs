@@ -91,5 +91,28 @@ internal static class SwitchChecks
         Pump(310);
         Open();
         Console.WriteLine("PASS hidden preference changes and reopen");
+        if (!replace)
+        {
+            dock.CollapsePanels();
+            Pump(300);
+            for (int n=0;n<3;n++)
+            {
+                // Exercise the separate settings HWND without taking over Explorer.
+                dock.PrepareSettings();
+                dock.OpenSettings();
+                Pump(n==1 ? 45 : 260);
+                if (Window.GetWindow(dock.Settings)==dock) throw new Exception("Expected independent settings window");
+                Click(dock.ShowTray);
+                Pump(180);
+                var tray=app.Windows.OfType<BarPanel>().SingleOrDefault(p=>p.Anchor==dock.ControlCenter);
+                if(tray==null || !tray.IsHitTestVisible) throw new Exception($"Tray closed during settings handoff {n}");
+                Pump(n==2 ? 1050 : 290);
+                if(!tray.IsVisible || !tray.IsHitTestVisible || dock.Settings.IsVisible)
+                    throw new Exception($"Tray dismissed after settings fade {n}");
+                tray.ExitPanel();
+                Pump(180);
+                Console.WriteLine($"PASS separate settings to persistent tray {n}");
+            }
+        }
     }
 }

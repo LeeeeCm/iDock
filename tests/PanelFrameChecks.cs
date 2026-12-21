@@ -80,18 +80,57 @@ internal static class PanelFrameChecks
         Console.WriteLine("PASS 40 panel cycles, 20 settings cycles, no stale transitions or channels");
     }
 
-    internal static void Bounds()
+    internal static void Bounds(bool lab=false,bool topBar=true)
     {
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var store=new PreferencesStore(System.IO.Path.GetFullPath($".artifacts/bounds-{Guid.NewGuid():N}.json"));
-        if (!store.Save(new() { MenuHide=MenuHiding.Never, Refraction=50 })) throw new Exception("Test configuration");
+        if (!store.Save(new() { MenuHide=MenuHiding.Never, Refraction=50, TopBar=topBar })) throw new Exception("Test configuration");
         using var host=new DesktopHost(false,false,store);
-        host.Start(true);
+        if(lab) StartLab(host); else host.Start(true);
         Pump(1600);
         if (!host.Replacing) throw new Exception("No replacement");
         foreach (var dock in app.Windows.OfType<DockWindow>().ToArray())
         {
+            if (lab)
+            {
+                foreach(var side in Enum.GetValues<DockEdge>())
+                {
+                    host.Change(host.Preferences with { Edge=side,IconSize=48 });
+                    Pump(280);
+                    if (!Display.GetWindowRect(new WindowInteropHelper(dock).Handle,out var dockRect))
+                        throw new Exception("Missing Dock");
+                    var display=Display.All().Single(d=>d.Bounds.Covers(dockRect));
+                    for (int i=0;i<3;i++)
+                    {
+                        dock.OpenSettings();
+                        var owned=Window.GetWindow(dock.Settings);
+                        void Verify()
+                        {
+                            if (owned==null || !owned.IsVisible || owned.Owner!=dock ||
+                                !Display.GetWindowRect(new WindowInteropHelper(owned).Handle,out var rect) ||
+                                !display.Bounds.Covers(rect)) throw new Exception($"Offscreen settings {side} pass={i}");
+                            int offset=side.IsSide() ? rect.Top+rect.Bottom-display.Bounds.Top-display.Bounds.Bottom :
+                                rect.Left+rect.Right-display.Bounds.Left-display.Bounds.Right;
+                            if (Math.Abs(offset)>display.Px(55) || side switch {
+                                DockEdge.Left=>rect.Left<dockRect.Left+display.Px(48),
+                                DockEdge.Top=>rect.Top<dockRect.Top+display.Px(48),
+                                DockEdge.Right=>rect.Right>dockRect.Right-display.Px(48),
+                                _=>rect.Bottom>dockRect.Bottom-display.Px(48)
+                            }) throw new Exception($"Misplaced {side} pass={i} panel={rect} dock={dockRect}");
+                        }
+                        Verify();
+                        Pump(30);
+                        Verify();
+                        dock.Behavior.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        Pump(160);
+                        Verify();
+                        dock.CollapsePanels();
+                        Pump(i==0 ? 35 : 950);
+                    }
+                    Console.WriteLine($"PASS cold, reversal, recreated, page resize {side} dpi={display.Scale}");
+                }
+            }
             dock.OpenSettings();
             Pump(410);
             var pane=Window.GetWindow(dock.Settings);

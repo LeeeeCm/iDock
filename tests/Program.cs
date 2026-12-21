@@ -102,9 +102,12 @@ class Checks
         if (args is ["--cover-return"]) { DockReturnChecks.Overlay(); return; }
         if (args is ["--dock-rim"]) { RimChecks.Run(); return; }
         if (args is ["--icon-motion"]) { IconMotionChecks.Run(); return; }
+        if (args is ["--search-input"]) { SearchChecks.Run(); return; }
         if (args is ["--start-art"]) { SurfaceChecks.StartArt(); return; }
         if (args is ["--glass-flow"]) { GlassFlowChecks.Run(); return; }
         if (args is ["--continuity"]) { PanelFrameChecks.Continuity(); return; }
+        if (args is ["--settings-lab-no-menu"]) { PanelFrameChecks.Bounds(true,false); return; }
+        if (args is ["--settings-lab"]) { PanelFrameChecks.Bounds(true); return; }
         if (args is ["--settings-bounds"]) { PanelFrameChecks.Bounds(); return; }
         if (args is ["--panel-frames"] or ["--panel-frames-cpu"])
         {
@@ -241,7 +244,7 @@ class Checks
             KeyEvent(dock.Launchpad, Key.Space, Keyboard.KeyDownEvent);
             KeyEvent(dock.Launchpad, Key.Space, Keyboard.KeyUpEvent);
             dock.Dispatcher.Invoke(() => {}, DispatcherPriority.ApplicationIdle);
-            Check(dock.Picker.IsVisible && dock.Hint.Text == "搜索桌面项目", "routed Space opens desktop menu");
+            Check(dock.Picker.IsVisible && dock.SearchBox.Template.FindName("Hint",dock.SearchBox) is System.Windows.Controls.TextBlock {Text:"搜索桌面项目",IsVisible:true}, "routed Space opens desktop menu");
             dock.AppsTab.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
             fixtures.Exercise(dock);
             Capture(dock.Frame, "programs-picker");

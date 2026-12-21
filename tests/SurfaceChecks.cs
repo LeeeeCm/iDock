@@ -8,6 +8,29 @@ using System.Windows.Threading;
 
 internal static class SurfaceChecks
 {
+    private static void CheckStartGesture()
+    {
+        foreach(int win in new[]{0x5b,0x5c})
+        {
+            var gesture=new StartGesture();
+            if (gesture.Step(win,true) || gesture.Step(win,false) || gesture.Step(win,false) ||
+                !gesture.Step(win,true) || gesture.Step(win,true))
+                throw new Exception("Repeat or unmatched Win release");
+            if (gesture.Step(win,false,true) || gesture.Step(win,true))
+                throw new Exception("Modified Win");
+            foreach (int key in new[]{0x45,0x44,0x4c,0x09,0x10,0x53,0x11,0x12,0x5b+0x5c-win})
+            {
+                if (gesture.Step(win,false) || gesture.Step(key,false) || gesture.Step(key,true) ||
+                    gesture.Step(win,false) || gesture.Step(win,true))
+                    throw new Exception($"Win chord {key}");
+                if (gesture.Step(win,false) || gesture.Step(key,false) || gesture.Step(win,true) || gesture.Step(key,true))
+                    throw new Exception($"Reverse release {key}");
+            }
+            if (gesture.Step(win,false) || !gesture.Step(win,true)) throw new Exception("Tap after chord");
+        }
+        Console.WriteLine("PASS both Win keys, repeat, overlapping modifiers, shortcuts and release order");
+    }
+
     internal static void StartArt()
     {
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
@@ -79,6 +102,7 @@ internal static class SurfaceChecks
 
     internal static void Run()
     {
+        CheckStartGesture();
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         var sent=new List<SessionAction>();
@@ -110,7 +134,7 @@ internal static class SurfaceChecks
             dock.Start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Pump(650);
             var panel=app.Windows.OfType<BarPanel>().Single(p=>p.Title=="开始");
-            if(!panel.LockSession.IsVisible || !panel.RestartSession.IsVisible || !panel.ShutDownSession.IsVisible)
+            if(!panel.LockSession.IsVisible || !panel.SleepSession.IsVisible || !panel.RestartSession.IsVisible || !panel.ShutDownSession.IsVisible)
                 throw new Exception("No power controls");
             var footer=panel.PowerStrip.PointToScreen(new());
             int before=sent.Count;
@@ -128,7 +152,13 @@ internal static class SurfaceChecks
             Click(panel.LockSession);
             if(sent.Count!=before+2 || sent.Last()!=SessionAction.Lock) throw new Exception("Lock action");
             Click(panel.CancelPower);
-            Console.WriteLine($"PASS {edge} simulated lock, shutdown confirmation, cancel and error recovery");
+            Click(panel.SleepSession);
+            if(sent.Count!=before+3 || sent.Last()!=SessionAction.Sleep || !panel.PowerPrompt.IsVisible ||
+                panel.ConfirmPower.IsVisible || !panel.PowerMessage.Text.Contains("睡眠"))
+                throw new Exception("Sleep did not report failure safely");
+            Click(panel.CancelPower);
+            if(!panel.SleepSession.IsKeyboardFocusWithin) throw new Exception("Sleep retry focus");
+            Console.WriteLine($"PASS {edge} simulated lock, sleep, shutdown confirmation, cancel and error recovery");
             for(int i=0;i<30 && !Images(panel).Any(icon=>icon.Source!=null);i++) Pump(50);
             if (!Images(panel).Any(icon=>icon.Source is { IsFrozen:true })) throw new Exception("No Windows app icon");
             Console.WriteLine($"PASS Windows menu artwork count={Images(panel).Count(x=>x.Source!=null)}");
@@ -155,7 +185,7 @@ internal static class SurfaceChecks
             scroll.ScrollToVerticalOffset(180);
             Pump(90);
             if (!panel.PowerStrip.IsVisible || Math.Abs(panel.PowerStrip.PointToScreen(new()).Y-footer.Y)>2)
-                throw new Exception("Power controls moved with long list");
+                throw new Exception($"Power controls moved with long list {footer.Y} -> {panel.PowerStrip.PointToScreen(new()).Y} rows={panel.Rows.Children.Count}");
             if (!scrollbar.IsVisible || Math.Abs(scroll.VerticalOffset-180)>1 || thumb.Width<16 || pill.Width is <4 or >6)
                 throw new Exception("Custom scroll thumb or scroll offset missing");
             panel.Rows.Children.Clear();
@@ -166,6 +196,22 @@ internal static class SurfaceChecks
             Pump(140);
             Console.WriteLine($"PASS Start {edge} growth, scrolling, shrink and monitor bounds");
         }
+        host.Change(host.Preferences with { AutoHideDock=true });
+        Pump(300);
+        host.ToggleStart();
+        Pump(280);
+        var first=app.Windows.OfType<BarPanel>().Single(p=>p.ShowingStart);
+        if (!dock.IsHitTestVisible || !first.IsKeyboardFocusWithin || !monitor.Covers(Bounds(first)))
+            throw new Exception("Keyboard Start on hidden Dock");
+        host.ToggleStart();
+        Pump(30);
+        host.ToggleStart();
+        Pump(250);
+        if(app.Windows.OfType<BarPanel>().Single(p=>p.ShowingStart)!=first) throw new Exception("Start reversal");
+        host.ToggleStart();
+        Pump(220);
+        if(first.IsVisible) throw new Exception("Keyboard Start still open");
+        Console.WriteLine("PASS keyboard Start reveals hidden Dock, reverses, closes");
         bar.Reveal(true,false);
         bar.Home.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Pump(160);
@@ -176,7 +222,7 @@ internal static class SurfaceChecks
         Pump(540);
         if (bar.Panel is not { Title:"开始" } flyout || Bounds(flyout).Top<Bounds(bar).Bottom)
             throw new Exception($"Start title={bar.Panel?.Title} panel={(bar.Panel==null?null:Bounds(bar.Panel))} bar={Bounds(bar)}");
-        if (!flyout.RestartSession.IsVisible) throw new Exception("Missing top menu power controls");
+        if (!flyout.RestartSession.IsVisible || !flyout.SleepSession.IsVisible) throw new Exception("Missing top menu power controls");
         int prior=sent.Count;
         Click(flyout.RestartSession);
         if (sent.Count!=prior) throw new Exception("Restart without confirmation");

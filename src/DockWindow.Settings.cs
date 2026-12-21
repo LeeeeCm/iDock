@@ -16,6 +16,14 @@ public partial class DockWindow
     private PixelRect settingsArea;
     private double settingsScale;
     private int settingsEdge;
+    private BarPanel.PanelArea? settingsPlacement;
+
+    private nint PlaceSettings(nint hwnd,int msg,nint w,nint l,ref bool handled)
+    {
+        // Keep the edge fixed in the same transaction as every SizeToContent resize.
+        if (msg==0x46 && l!=0 && !closed) settingsPlacement?.AnchorResize(l);
+        return 0;
+    }
 
     internal void ArrangeSettings(PixelRect area, double scale, int edge)
     {
@@ -25,10 +33,10 @@ public partial class DockWindow
         PositionSettings();
     }
 
-    private void PrepareSettings()
+    internal void PrepareSettings()
     {
         releaseSettings?.Stop();
-        if (settingsWindow!=null || host?.Replacing!=true || settingsScale<=0) return;
+        if (settingsWindow!=null || settingsScale<=0) return;
         Body.Children.Remove(Settings);
         Settings.SlidingRoot=null;
         var pane=settingsWindow=new Window
@@ -37,7 +45,9 @@ public partial class DockWindow
             AllowsTransparency=true, ShowInTaskbar=false, Topmost=true,
             ResizeMode=ResizeMode.NoResize, Background=Brushes.Transparent,
             FontFamily=FontFamily, FontSize=FontSize, UseLayoutRounding=true,
-            SizeToContent=SizeToContent.WidthAndHeight, Left=Left, Top=Top,
+            SizeToContent=SizeToContent.WidthAndHeight,
+            Left=(settingsArea.Left+settingsArea.Width*.5)/settingsScale,
+            Top=(settingsArea.Top+settingsArea.Height*.5)/settingsScale,
             Content=new Viewbox
             {
                 StretchDirection=StretchDirection.DownOnly,
@@ -47,6 +57,8 @@ public partial class DockWindow
         // Keep the same controls, bindings and live theme resources. An
         // owned window also keeps the controls in the Dock automation tree.
         pane.Resources.MergedDictionaries.Add(Resources);
+        pane.SourceInitialized+=(_,_)=>((HwndSource)PresentationSource.FromVisual(pane)).AddHook(PlaceSettings);
+        pane.DpiChanged+=(_,_)=>Dispatcher.BeginInvoke(PositionSettings);
         pane.SizeChanged+=(_,_)=>PositionSettings();
         pane.Deactivated+=(_,_)=>CheckDeactivation();
         pane.PreviewKeyDown+=(_,e)=>
@@ -65,6 +77,7 @@ public partial class DockWindow
         {
             releaseSettings?.Stop();
             settingsWindow=null;
+            settingsPlacement=null;
         };
     }
 
@@ -133,11 +146,13 @@ public partial class DockWindow
             case DockEdge.Left: area=area with { Left=settingsEdge+inset }; break;
             case DockEdge.Right: area=area with { Right=settingsEdge-inset }; break;
         }
+        int center=edge.IsSide() ? (settingsArea.Top+settingsArea.Bottom)/2 : (area.Left+area.Right)/2;
+        var target=new BarPanel.PanelArea(area,edge,center);
+        settingsPlacement=target;
         pane.MaxWidth=Math.Max(1,Math.Floor(area.Width/settingsScale));
         pane.MaxHeight=Math.Max(1,Math.Floor(area.Height/settingsScale));
         if (!pane.IsVisible || !Display.GetWindowRect(new WindowInteropHelper(pane).Handle,out var rect)) return;
-        int center=edge.IsSide() ? (settingsArea.Top+settingsArea.Bottom)/2 : (area.Left+area.Right)/2;
-        var (x,y)=new BarPanel.PanelArea(area,edge,center).Locate(rect.Width,rect.Height);
+        var (x,y)=target.Locate(rect.Width,rect.Height);
         if (rect.Left!=x || rect.Top!=y)
             Display.SetWindowPos(new WindowInteropHelper(pane).Handle,0,x,y,0,0,0x215); // preserve size, activation and owner z-order
     }

@@ -23,6 +23,15 @@ internal partial class BarPanel : Window
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Action? pulse;
     private bool closing;
+    internal bool ShowingStart => page==PanelPage.Start && !closing && IsVisible;
+    internal WindowRef? StartOrigin { get; set; }
+
+    internal void DismissStart()
+    {
+        if (!ShowingStart) return;
+        NativeWindows.ReturnFromStart(StartOrigin,new WindowInteropHelper(this).Handle);
+        ExitPanel();
+    }
     private bool Motion => !dock.Dock.ReducedMotion;
     internal BarPanel(MenuBar? bar, Button anchor, DockWindow dock, DesktopHost host)
     {
@@ -63,6 +72,7 @@ internal partial class BarPanel : Window
         lifetime.Dispose();
         previews.Clear();
         finishMark=null;
+        SearchHost.Child=null;
         Rows.Children.Clear();
     }
 
@@ -156,6 +166,7 @@ internal partial class BarPanel : Window
     }
     private void Keys(object sender, KeyEventArgs e)
     {
+        if (Keyboard.FocusedElement is SearchInput input && input.Editing(e)) return;
         if (page==PanelPage.Tray && Keyboard.FocusedElement is Button { Tag:TrayItems.Entry } tile &&
             e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
         {
@@ -168,6 +179,7 @@ internal partial class BarPanel : Window
         {
             e.Handled=true;
             if (PowerPrompt.IsVisible) CancelPowerPrompt();
+            else if (ShowingStart && pages.Count==0) DismissStart();
             else GoBack(sender,e);
         }
         else if (e.Key is Key.Up or Key.Down && Keyboard.FocusedElement is Button button)

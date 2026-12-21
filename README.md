@@ -3,8 +3,8 @@
   <h1>iDock</h1>
   <p>Windows 11 的悬浮程序坞与顶部菜单栏</p>
   <p>
-    <a href="https://github.com/LeeeeCm/iDock/releases/download/0.0.1/iDock-0.0.1-win-x64.zip"><strong>下载 0.0.1 · Windows x64</strong></a>
-    &nbsp; · &nbsp; <a href="https://github.com/LeeeeCm/iDock/releases/tag/0.0.1">发布说明与校验文件</a>
+    <a href="https://github.com/LeeeeCm/iDock/releases/download/0.0.1/iDock-0.0.1-Setup-x64.exe"><strong>下载 iDock 0.0.1 · Windows x64 EXE</strong></a>
+    &nbsp; · &nbsp; <a href="https://github.com/LeeeeCm/iDock/releases/tag/0.0.1">发布说明与 SHA-256</a>
     &nbsp; · &nbsp; <a href="GOAL.md">设计</a>
     &nbsp; · &nbsp; <a href="DONE.md">验证记录</a>
   </p>
@@ -18,28 +18,33 @@
 
 ![四种外观](docs/evidence/desktop/materials.png)
 
-开始菜单底部固定提供锁定、重启和关机。重启和关机会先请你确认，默认焦点在取消。
+接管任务栏后，单按左或右 Windows 键打开 iDock 开始菜单，再按一次收起。开始菜单底部固定提供锁定、睡眠、重启和关机。重启和关机会先请你确认，默认焦点在取消。
 
 ![iDock 开始菜单与关机确认](docs/evidence/desktop/start-power.png)
 
 ## 快速开始
 
-iDock 0.0.1 适用于 Windows 11 x64，需要 .NET 8 桌面运行时（x64）。如果启动时提示缺少运行时，请从 https://dotnet.microsoft.com/download/dotnet/8.0 获取 Windows 的 .NET Desktop Runtime。下载 ZIP 后完整解压，保留各文件的相对位置。
+iDock 0.0.1 适用于 Windows 11 x64。[下载离线安装程序](https://github.com/LeeeeCm/iDock/releases/download/0.0.1/iDock-0.0.1-Setup-x64.exe)，已包含 .NET 8 桌面运行时，无需另外安装依赖。
 
-1. 初次使用建议先运行 `Preview.cmd`。它在主屏展示 iDock，保留系统任务栏，不写入设置。关闭预览后再继续。
-2. 运行 `iDock.exe` 或 `Replace.cmd` 即可在本次会话接管任务栏。每次只运行一个正式实例。
-3. 需要随登录启动时运行 `Install.cmd`，它将程序复制到当前用户目录，创建开始菜单和登录启动快捷方式。要取消这两个入口，请运行 `Disable.cmd`。程序和个人设置会保留。
+1. 如果正在使用旧版，请先从控制中心退出 iDock。之前用 `Install.cmd` 开启过登录启动的用户，请先在原目录运行 `Disable.cmd`，避免旧版再次启动。
+2. 双击 `iDock-0.0.1-Setup-x64.exe`。安装仅对当前用户生效，不会自动接管任务栏或设置开机启动。
+3. 在开始菜单打开「iDock 预览」可先体验外观，保留系统任务栏。退出预览后，双击桌面的 iDock 启动正式模式。
+4. 要卸载，请先退出 iDock，再到 Windows 设置的「已安装的应用」中卸载。个人设置会保留。
+
+安装程序尚未签名。可在下载目录运行 `Get-FileHash .\iDock-0.0.1-Setup-x64.exe -Algorithm SHA256`，将结果与[发布说明](https://github.com/LeeeeCm/iDock/releases/tag/0.0.1)中的 SHA-256 比对。
 
 **恢复 Windows 任务栏**　按 `Ctrl + Alt + Shift + D`，或在控制中心关闭替换开关、退出 iDock。接管期间不要同时强制结束主程序和守护进程。若两者都被外部终止后任务栏没有恢复，在任务管理器中重新启动 Windows 资源管理器。
 
-程序与脚本未进行代码签名。可使用发布页的 SHA256SUMS.txt 核对下载文件。系统策略限制脚本执行时，可直接使用解压目录中的程序。
+**自行构建的免安装版**　如果使用 `packaging/Build.ps1` 的本地输出，请安装 .NET 8 桌面运行时（x64），完整解压并运行 `Preview.cmd` 或 `Replace.cmd`。`Install.cmd` 和 `Disable.cmd` 用于添加和移除登录启动入口。
 
 ## 操作指南
 
 | 操作 | 效果 |
 | --- | --- |
 | 单击左侧 Windows 图标 / 九宫格 | 分别打开开始面板和桌面菜单。Shift + 单击 Windows 图标可打开系统开始菜单 |
-| 开始面板底部 | 锁定立即生效，重启和关机需要再次确认。请先保存工作，按 Esc 取消 |
+| 单按任一 Windows 键 | 在鼠标所在屏幕打开开始面板，可直接搜索。再次按下收起。接管期间仅判断单按与组合键，不保存输入内容。预览及恢复系统任务栏后不接管按键 |
+| 搜索框 | 输入时可直接查看文字，滚动结果时输入框保持可见。长文本随光标横向滚动 |
+| 开始面板底部 | 锁定、睡眠单击生效，睡眠可用性取决于电源设置，重启和关机需要再次确认。请先保存工作，按 Esc 取消 |
 | 悬停、单击应用 | 图标与运行标记同步放大，点击后轻弹回位。右键可选择窗口、固定、最小化或关闭 |
 | Alt + 单击 / Ctrl + 单击 | 最小化窗口 / 定位文件 |
 | 拖动图标 | 预览并调整固定顺序，按 Esc 取消。空间不足时可展开「更多应用」 |
@@ -53,12 +58,15 @@ iDock 0.0.1 适用于 Windows 11 x64，需要 .NET 8 桌面运行时（x64）。
 
 ## 从源码构建
 
-在 Windows 11 x64 安装 .NET 8 SDK，然后在仓库根目录运行以下命令。
+要生成离线 EXE，请准备 .NET 8 SDK、 PowerShell 7、WiX 5 和同版本的 `WixToolset.BootstrapperApplications.wixext`，运行 `pwsh -File packaging/Build-Installer.ps1`。`-Wix` 可指定编译器路径，`-Bal` 可指定扩展 DLL 路径。
+
+要运行测试并生成本地免安装版，在 Windows 11 x64 安装 .NET 8 SDK，然后在仓库根目录运行以下命令。
 
 ```powershell
 dotnet build tests/DockChecks.csproj -c Release
 dotnet run --project tests/Controls/IDock.Controls.Tests.csproj -c Release
 dotnet run --project tests/DockChecks.csproj -c Release -- --icon-motion
+dotnet run --project tests/DockChecks.csproj -c Release -- --search-input
 powershell.exe -NoProfile -File packaging/Build.ps1
 powershell.exe -NoProfile -File tests/install-check.ps1
 ```

@@ -26,6 +26,15 @@ internal partial class BarPanel
             return (Math.Clamp(x,Box.Left,Math.Max(Box.Left,Box.Right-width)),
                 Math.Clamp(y,Box.Top,Math.Max(Box.Top,Box.Bottom-height)));
         }
+
+        internal void AnchorResize(nint data)
+        {
+            var pos=Marshal.PtrToStructure<ProposedPosition>(data);
+            if ((pos.Flags&1)!=0 || pos.Width<1 || pos.Height<1) return;
+            (pos.X,pos.Y)=Locate(pos.Width,pos.Height);
+            pos.Flags&=~2u;
+            Marshal.StructureToPtr(pos,data,false);
+        }
     }
 
     private PanelArea? placement;
@@ -42,11 +51,7 @@ internal partial class BarPanel
     private nint PlacePopup(nint window,int message,nint w,nint l,ref bool handled)
     {
         if (message!=0x46 || closing || l==0 || placement is not { } target) return 0;
-        var pos=Marshal.PtrToStructure<ProposedPosition>(l);
-        if ((pos.Flags&1)!=0 || pos.Width<1 || pos.Height<1) return 0;
-        (pos.X,pos.Y)=target.Locate(pos.Width,pos.Height);
-        pos.Flags&=~2u;
-        Marshal.StructureToPtr(pos,l,false);
+        target.AnchorResize(l);
         return 0;
     }
 
@@ -83,7 +88,11 @@ internal partial class BarPanel
         placement=target;
         MaxWidth=Math.Max(1,Math.Floor(box.Width/monitor.Scale));
         MaxHeight=Math.Max(1,Math.Floor(box.Height/monitor.Scale));
-        Scroll.MaxHeight=Math.Clamp(MaxHeight-100-(page==PanelPage.Start ? 56 : 0),1,476);
+        double queryHeight=SearchHost.Child is { Visibility: Visibility.Visible } ? SearchHost.ActualHeight : 0;
+        Scroll.MaxHeight=Math.Max(1,Math.Min(MaxHeight-100-(page==PanelPage.Start ? 56 : 0),476)-queryHeight);
+        // Keep the input and the power strip still while the catalog is loading
+        // or the number of matches changes under the user's pointer.
+        Scroll.Height=page==PanelPage.Start ? Scroll.MaxHeight : double.NaN;
         if (!Display.GetWindowRect(new WindowInteropHelper(this).Handle,out var rect)) return;
         var (x,y)=target.Locate(rect.Width,rect.Height);
         Display.Move(this,x,y);

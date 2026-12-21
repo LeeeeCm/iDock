@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Theme xmlns="http://wixtoolset.org/schemas/v4/thmutil">
+  <Font Id="0" Height="-14" Weight="400" Foreground="windowtext" Background="window">Microsoft YaHei UI</Font>
+  <Font Id="1" Height="-27" Weight="600" Foreground="windowtext">Segoe UI</Font>
+  <Font Id="2" Height="-20" Weight="600" Foreground="windowtext">Microsoft YaHei UI</Font>
+  <Font Id="3" Height="-13" Weight="400" Foreground="graytext">Microsoft YaHei UI</Font>
+  <Window Width="480" Height="318" HexStyle="100a0000" FontId="0" Caption="iDock 安装程序">
+    <ImageControl X="26" Y="23" Width="56" Height="56" ImageFile="logo.png" Visible="yes"/>
+    <Label X="97" Y="22" Width="-26" Height="33" FontId="1" Visible="yes">iDock</Label>
+    <Label X="98" Y="56" Width="-26" Height="20" FontId="3" Visible="yes">[WixBundleVersion]  ·  Windows x64</Label>
+    <Page Name="Loading">
+      <Label X="28" Y="116" Width="-28" Height="30" FontId="2">正在准备安装…</Label>
+    </Page>
+    <Page Name="Install">
+      <Label X="28" Y="107" Width="-28" Height="32" FontId="2">安装 iDock</Label>
+      <Label X="28" Y="151" Width="-28" Height="54" FontId="0">仅为当前用户安装。安装完成后，双击桌面图标启动，或在开始菜单搜索「iDock 预览」先试用。</Label>
+      <Label X="28" Y="212" Width="-28" Height="32" FontId="3">更新前请退出 iDock。按 Ctrl + Alt + Shift + D 可恢复系统任务栏。</Label>
+      <Button Name="InstallButton" X="-130" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0">安装</Button>
+      <Button Name="InstallCancelButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0"><Text>取消</Text><CloseWindowAction/></Button>
+    </Page>
+    <Page Name="Progress">
+      <Label X="28" Y="107" Width="-28" Height="32" FontId="2">正在处理…</Label>
+      <Label Name="OverallProgressPackageText" X="28" Y="155" Width="-28" Height="23" FontId="0">iDock</Label>
+      <Progressbar Name="OverallCalculatedProgressbar" X="28" Y="188" Width="-28" Height="9"/>
+      <Button Name="ProgressCancelButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0">取消</Button>
+    </Page>
+    <Page Name="Modify">
+      <Label X="28" Y="107" Width="-28" Height="32" FontId="2">管理 iDock</Label>
+      <Label X="28" Y="151" Width="-28" Height="56" FontId="0">修复或卸载前，请在控制中心退出 iDock。个人设置将保留在本机。</Label>
+      <Button Name="RepairButton" X="-234" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0">修复</Button>
+      <Button Name="UninstallButton" X="-130" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0">卸载</Button>
+      <Button Name="ModifyCancelButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0"><Text>取消</Text><CloseWindowAction/></Button>
+    </Page>
+    <Page Name="Success">
+      <Label X="28" Y="107" Width="-28" Height="32" FontId="2">
+        <Text>操作完成</Text>
+        <Text Condition="WixBundleAction = 6">安装完成</Text>
+        <Text Condition="WixBundleAction = 4">已卸载 iDock</Text>
+        <Text Condition="WixBundleAction = 8">修复完成</Text>
+      </Label>
+      <Label X="28" Y="151" Width="-28" Height="60" FontId="0" VisibleCondition="WixBundleAction = 6">双击桌面的 iDock 开始使用。单按 Windows 键可以打开或收起 iDock 开始菜单。</Label>
+      <Label X="28" Y="218" Width="-28" Height="35" FontId="3" VisibleCondition="WixStdBARestartRequired">请保存工作后手动重启电脑以完成操作。</Label>
+      <Button Name="SuccessCloseButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0"><Text>完成</Text><CloseWindowAction/></Button>
+    </Page>
+    <Page Name="Failure">
+      <Label X="28" Y="107" Width="-28" Height="32" FontId="2">未能完成操作</Label>
+      <Hypertext Name="FailureMessageText" X="28" Y="148" Width="-28" Height="61" FontId="0" HideWhenDisabled="yes"/>
+      <Hypertext Name="FailureLogFileLink" X="28" Y="217" Width="-28" Height="30" FontId="0" TabStop="yes" HideWhenDisabled="yes">&lt;a href=&quot;#&quot;&gt;查看安装日志&lt;/a&gt;</Hypertext>
+      <Button Name="FailureCloseButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0"><Text>关闭</Text><CloseWindowAction/></Button>
+    </Page>
+    <Page Name="Help">
+      <Label X="28" Y="107" Width="-28" Height="32" FontId="2">安装参数</Label>
+      <Label X="28" Y="151" Width="-28" Height="82" FontId="0">/install 安装   /repair 修复   /uninstall 卸载&#10;/quiet 静默   /norestart 不重启   /log 指定日志路径</Label>
+      <Button Name="HelpCloseButton" X="-26" Y="-25" Width="94" Height="32" TabStop="yes" FontId="0"><Text>关闭</Text><CloseWindowAction/></Button>
+    </Page>
+  </Window>
+</Theme>

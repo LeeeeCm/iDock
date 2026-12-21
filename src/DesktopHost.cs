@@ -26,6 +26,7 @@ internal sealed class DesktopHost : IDisposable
     private bool readingNetwork;
     private bool again;
     private TaskbarGuard? guard;
+    private StartKey? startKey;
     private AppTray? appTray;
     internal TrayService? Notifications { get; private set; }
     internal Func<SessionAction,Task<bool>> SessionCommand { get; }
@@ -324,7 +325,23 @@ internal sealed class DesktopHost : IDisposable
             var screen = screens.FirstOrDefault(s=>s.Monitor.Handle==monitor);
             return screen?.Dock.IconBounds(hwnd,pid,screen.Monitor);
         });
+        startKey=new StartKey(ToggleStart,() =>
+        {
+            warning="无法接管 Windows 键，请点击 Dock 左侧图标打开开始菜单。";
+            Configure();
+        });
         Timing.Mark("desktop-ready");
+    }
+
+    internal void ToggleStart()
+    {
+        if (disposed || screens.Count==0) return;
+        foreach (var screen in screens)
+        {
+            if (screen.TopBar?.Panel is { ShowingStart:true } panel) { panel.ExitPanel(); return; }
+            if (screen.Dock.CloseStart()) return;
+        }
+        PointerDock().ShowStart();
     }
 
     private void Fail(string error)
@@ -338,6 +355,8 @@ internal sealed class DesktopHost : IDisposable
         releaseMenu.Stop();
         if (reason!=null) Timing.Mark("release-reason-"+reason);
         Timing.Mark("release-start");
+        startKey?.Dispose();
+        startKey=null;
         windowTarget?.Dispose();
         windowTarget=null;
         Notifications?.Dispose();

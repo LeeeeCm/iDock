@@ -63,7 +63,7 @@ internal static class OverflowChecks
             dock.Overflow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Pump(280);
             var panel=app.Windows.OfType<BarPanel>().Single(p=>p.Title=="更多应用");
-            var grid=(UniformGrid)panel.Rows.Children[1];
+            var grid=(UniformGrid)panel.Rows.Children[0];
             if (grid.Children.Count!=12) throw new Exception("Expected one bounded page");
             if (edge==DockEdge.Bottom)
             {
@@ -71,10 +71,11 @@ internal static class OverflowChecks
                 Capture(panel.Scene,"stack-panel");
             }
             var before=((Button)grid.Children[0]).Tag;
-            var nav=(DockPanel)panel.Rows.Children[2];
+            var nav=(DockPanel)panel.Rows.Children[1];
             ((Button)nav.Children[1]).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if (Equals(((Button)grid.Children[0]).Tag,before)) throw new Exception("Page did not change");
-            var search=(TextBox)((Grid)((DockPanel)((Border)panel.Rows.Children[0]).Child).Children[1]).Children[0];
+            var search=(SearchInput)panel.SearchHost.Child;
+            SearchChecks.Check(search,"Stack"+edge);
             search.Text="120";
             if (grid.Children.Count!=1 || !Equals(((Button)grid.Children[0]).Tag,dock.OverflowItems[^1].Id))
                 throw new Exception("Search lost last app");

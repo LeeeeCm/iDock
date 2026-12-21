@@ -156,7 +156,7 @@ public partial class DockWindow
     {
         var previous = Results.SelectedItem as Row;
         var term = SearchBox.Text.Trim();
-        Hint.Text = term.Length > 0 ? "" : desktopTab ? "搜索桌面项目" : "搜索应用";
+        SearchBox.Tag = desktopTab ? "搜索桌面项目" : "搜索应用";
         var visible = term.Length == 0 ? rows :
             rows.Where(x => x.Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
         int index = previous == null ? -1 : Array.IndexOf(visible, previous);

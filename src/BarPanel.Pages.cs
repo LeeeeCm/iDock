@@ -101,23 +101,11 @@ internal partial class BarPanel
     {
         bool apps = kind != PanelPage.Desktop;
         bool start = kind == PanelPage.Start;
-        var search = new TextBox { BorderThickness = new Thickness(0), Padding = new Thickness(7,6,7,6),
-            Background = Brushes.Transparent, FontSize = 14, MaxLength = 128 };
-        search.SetResourceReference(ForegroundProperty, "Ink");
-        GlassPanel.SetLocalContrast(search,true);
-        search.SetResourceReference(TextBox.CaretBrushProperty, "Ink");
-        AutomationProperties.SetName(search, apps ? "搜索应用" : "搜索桌面项目");
-        var field = new DockPanel();
-        field.Children.Add(Glyph("\uE721",14));
-        var input = new Grid();
-        input.Children.Add(search);
-        var placeholder = Label(apps ? "搜索应用" : "搜索桌面项目", 13, .7);
-        placeholder.Margin = new Thickness(9,0,0,0);
-        placeholder.IsHitTestVisible = false;
-        input.Children.Add(placeholder);
-        search.TextChanged += (_,_) => placeholder.Visibility = search.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        field.Children.Add(input);
-        Rows.Children.Add(Block(field));
+        var search = new SearchInput(apps ? "搜索应用" : "搜索桌面项目")
+        {
+            MaxLength=128, Margin=new Thickness(0,2,0,5)
+        };
+        SearchHost.Child=search;
         var quick = new StackPanel();
         if (start)
         {
@@ -151,8 +139,9 @@ internal partial class BarPanel
             void Filter()
             {
                 list.Children.Clear();
-                quick.Visibility = search.Text.Trim().Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-                var rows = result.Where(r => r.Label.Contains(search.Text.Trim(), StringComparison.CurrentCultureIgnoreCase)).ToArray();
+                string term=search.Text.Trim();
+                quick.Visibility = term.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                var rows = result.Where(r => r.Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
                 foreach (var row in rows.Take(count))
                 {
                     var action = Row(row.Symbol, row.Label, async () =>
@@ -170,7 +159,7 @@ internal partial class BarPanel
             search.TextChanged += (_, _) => { count = 10; Filter(); };
             search.PreviewKeyDown += (_, e) =>
             {
-                if (list.Children.Count == 0 || list.Children[0] is not Button first) return;
+                if (search.Editing(e) || list.Children.Count == 0 || list.Children[0] is not Button first) return;
                 if (e.Key == Key.Enter) first.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 else if (e.Key == Key.Down) first.Focus();
                 else return;

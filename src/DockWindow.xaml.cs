@@ -126,6 +126,7 @@ public partial class DockWindow : Window
 
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
+        if (SearchBox.IsKeyboardFocused && SearchBox.Editing(e)) { base.OnPreviewKeyDown(e); return; }
         if (e.Key == Key.Escape)
         {
             e.Handled = true;

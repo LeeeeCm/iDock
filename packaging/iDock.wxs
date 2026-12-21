@@ -1,0 +1,65 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="iDock" Manufacturer="iDock" Version="$(Version)" Language="2052" Codepage="936"
+           UpgradeCode="462AB924-1E86-4F75-A178-3B4B1D0128BB" Scope="perUser" InstallerVersion="500">
+    <SummaryInformation Description="iDock Windows x64" Codepage="936" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="已安装更新版本的 iDock。" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="medium" />
+    <Binary Id="iDock.ico" SourceFile="$(Brand)" />
+    <Icon Id="iDock.ico" SourceFile="$(Brand)" />
+    <Property Id="ARPPRODUCTICON" Value="iDock.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="UserPrograms" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="iDock">
+          <Directory Id="AppFiles" Name="Desktop">
+            <Directory Id="Chinese" Name="zh-Hans" />
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <Feature Id="Main" Title="iDock" Level="1">
+      <ComponentRef Id="Links" />
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+    <Component Id="Links" Directory="AppFiles" Guid="A02A88C5-BB10-4853-9693-DBA934FD6FE9">
+      <RegistryValue Root="HKCU" Key="Software\iDock\Installer" Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+      <Shortcut Id="Desktop" Directory="DesktopFolder" Name="iDock" Target="[AppFiles]iDock.exe" Arguments="--replace" WorkingDirectory="AppFiles" Icon="iDock.ico" />
+      <Shortcut Id="Programs" Directory="ProgramMenuFolder" Name="iDock" Target="[AppFiles]iDock.exe" Arguments="--replace" WorkingDirectory="AppFiles" Icon="iDock.ico" />
+      <Shortcut Id="Preview" Directory="ProgramMenuFolder" Name="iDock 预览" Target="[AppFiles]iDock.exe" Arguments="--preview" WorkingDirectory="AppFiles" Icon="iDock.ico" />
+      <RemoveFolder Id="RemoveLang" Directory="Chinese" On="uninstall" />
+      <RemoveFolder Id="RemoveApp" Directory="AppFiles" On="uninstall" />
+      <RemoveFolder Id="RemoveRoot" Directory="INSTALLFOLDER" On="uninstall" />
+    </Component>
+    <UI>
+      <TextStyle Id="Normal" FaceName="Microsoft YaHei UI" Size="9" />
+      <TextStyle Id="Title" FaceName="Microsoft YaHei UI" Size="14" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="Normal" />
+      <Dialog Id="Welcome" Width="330" Height="179" Title="安装 iDock">
+        <Control Id="Logo" Type="Icon" X="19" Y="17" Width="34" Height="34" Text="iDock.ico" IconSize="32" FixedSize="yes" />
+        <Control Id="Heading" Type="Text" X="59" Y="20" Width="255" Height="24" Text="{\Title}iDock  [ProductVersion]" />
+        <Control Id="Body" Type="Text" X="20" Y="60" Width="290" Height="36" Text="仅为当前用户安装。安装后可从桌面启动，或从开始菜单选择“iDock 预览”。不会自动启动。" />
+        <Control Id="Rescue" Type="Text" X="20" Y="100" Width="290" Height="29" Text="启动后按 Ctrl + Alt + Shift + D 可恢复系统任务栏。更新或卸载前请先退出 iDock。" />
+        <Control Id="Go" Type="PushButton" X="176" Y="143" Width="62" Height="22" Default="yes" Text="安装">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="246" Y="143" Width="62" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Complete" Width="330" Height="136" Title="iDock">
+        <Control Id="Heading" Type="Text" X="20" Y="15" Width="288" Height="28" Text="{\Title}安装完成" />
+        <Control Id="Body" Type="Text" X="20" Y="49" Width="290" Height="34" Text="双击桌面的 iDock 即可接管任务栏。想先试用，请在开始菜单搜索“iDock 预览”。" />
+        <Control Id="Done" Type="PushButton" X="246" Y="98" Width="62" Height="22" Default="yes" Cancel="yes" Text="完成">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="Welcome" Before="ExecuteAction" Condition="NOT Installed" />
+        <Show Dialog="Complete" OnExit="success" Condition="NOT Installed" />
+      </InstallUISequence>
+    </UI>
+  </Package>
+</Wix>

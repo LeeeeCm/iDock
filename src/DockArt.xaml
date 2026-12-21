@@ -212,6 +212,49 @@
    </Setter.Value>
   </Setter>
  </Style>
+ <Style TargetType="local:SearchInput">
+  <Setter Property="local:GlassPanel.LocalContrast" Value="True"/>
+  <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+  <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/>
+  <Setter Property="FontSize" Value="14"/>
+  <Setter Property="BorderThickness" Value="0"/>
+  <Setter Property="MinHeight" Value="38"/>
+  <Setter Property="Padding" Value="4,7,11,7"/>
+  <Setter Property="VerticalContentAlignment" Value="Center"/>
+  <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+  <Setter Property="Template">
+   <Setter.Value>
+    <ControlTemplate TargetType="local:SearchInput">
+     <Grid Background="Transparent" SnapsToDevicePixels="True">
+      <Border x:Name="Film" CornerRadius="11" Background="{DynamicResource Cutout}" local:ControlMotion.Fade=".68" IsHitTestVisible="False"/>
+      <Border CornerRadius="11" Background="{DynamicResource Hover}" IsHitTestVisible="False"/>
+      <Grid Margin="10,0,0,0">
+       <Grid.ColumnDefinitions><ColumnDefinition Width="21"/><ColumnDefinition/></Grid.ColumnDefinitions>
+       <TextBlock Style="{x:Null}" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center"
+                  Foreground="{TemplateBinding Foreground}" IsHitTestVisible="False" Text="&#xE721;"/>
+       <ScrollViewer Grid.Column="1" x:Name="PART_ContentHost" Focusable="False" Style="{x:Null}"
+                     VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Hidden"/>
+       <TextBlock Grid.Column="1" x:Name="Hint" Style="{x:Null}" Foreground="{TemplateBinding Foreground}"
+                  Text="{TemplateBinding Tag}" VerticalAlignment="Center" Margin="6,0,0,0" FontSize="13"
+                  Opacity=".76" Visibility="Collapsed" IsHitTestVisible="False"/>
+      </Grid>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <MultiTrigger>
+       <MultiTrigger.Conditions>
+        <Condition Property="Text" Value=""/>
+        <Condition Property="Composing" Value="False"/>
+       </MultiTrigger.Conditions>
+       <Setter TargetName="Hint" Property="Visibility" Value="Visible"/>
+      </MultiTrigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+       <Setter TargetName="Film" Property="local:ControlMotion.Fade" Value=".84"/>
+      </Trigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate>
+   </Setter.Value>
+  </Setter>
+ </Style>
  <Style TargetType="ScrollViewer">
   <Setter Property="local:ControlMotion.SmoothWheel" Value="True"/>
   <Setter Property="Template">

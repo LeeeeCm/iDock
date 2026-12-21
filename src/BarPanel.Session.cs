@@ -45,6 +45,11 @@ internal partial class BarPanel
         if (CanRequestPower && PowerChoices.IsVisible) SendPower(SessionAction.Lock);
     }
 
+    private void SleepClick(object sender,RoutedEventArgs e)
+    {
+        if (CanRequestPower && PowerChoices.IsVisible) SendPower(SessionAction.Sleep);
+    }
+
     private void AskPower(SessionAction action)
     {
         if (!CanRequestPower || !PowerChoices.IsVisible) return;
@@ -64,7 +69,8 @@ internal partial class BarPanel
         if (!CanRequestPower || !PowerPrompt.IsVisible) return;
         Button origin=requestedPower switch
         {
-            SessionAction.Restart=>RestartSession, SessionAction.ShutDown=>ShutDownSession, _=>LockSession
+            SessionAction.Restart=>RestartSession, SessionAction.ShutDown=>ShutDownSession,
+            SessionAction.Sleep=>SleepSession, _=>LockSession
         };
         requestedPower=null;
         ShowPowerPrompt(false);
@@ -90,7 +96,8 @@ internal partial class BarPanel
         sendingPower=false;
         PowerStrip.IsEnabled=true;
         ConfirmPower.Visibility=Visibility.Collapsed;
-        PowerMessage.Text="系统未能执行此操作，请检查权限";
+        requestedPower=action;
+        PowerMessage.Text=action==SessionAction.Sleep ? "无法睡眠，请检查电源设置或权限" : "系统未能执行此操作，请检查权限";
         CancelPower.Content="返回";
         ShowPowerPrompt(true);
     }

@@ -25,9 +25,12 @@
     <Border x:Name="PowerStrip" DockPanel.Dock="Bottom" Visibility="Collapsed" Height="48"
             Margin="0,8,0,0" CornerRadius="13" Padding="4" Background="{DynamicResource Hover}">
      <Grid>
-      <UniformGrid x:Name="PowerChoices" Columns="3">
+      <UniformGrid x:Name="PowerChoices" Columns="4">
        <Button x:Name="LockSession" Click="LockClick" AutomationProperties.Name="锁定" Padding="4">
         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE72E;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="锁定"/></StackPanel>
+       </Button>
+       <Button x:Name="SleepSession" Click="SleepClick" AutomationProperties.Name="睡眠" Padding="4">
+        <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE708;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="睡眠"/></StackPanel>
        </Button>
        <Button x:Name="RestartSession" Click="RestartClick" AutomationProperties.Name="重启" Padding="4">
         <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE777;" VerticalAlignment="Center" Margin="0,0,7,0"/><TextBlock Text="重启"/></StackPanel>
@@ -43,6 +46,7 @@
       </DockPanel>
      </Grid>
     </Border>
+    <Border x:Name="SearchHost" DockPanel.Dock="Top"/>
     <ScrollViewer x:Name="Scroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" MaxHeight="476">
      <StackPanel x:Name="Rows"/>
     </ScrollViewer>

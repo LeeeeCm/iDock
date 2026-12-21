@@ -1,0 +1,13 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="iDock" Manufacturer="iDock" Version="$(Version)"
+          UpgradeCode="FC06F67E-1452-45AA-9E0F-1D9A7752CBFB" IconSourceFile="$(Brand)" Compressed="yes">
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLicense" ThemeFile="$(Theme)"
+           LicenseUrl="" SuppressOptionsUI="yes" ShowVersion="yes" LogoFile="$(Logo)" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage SourceFile="$(Package)" Name="iDock.msi" Compressed="yes" Vital="yes" />
+    </Chain>
+  </Bundle>
+</Wix>
