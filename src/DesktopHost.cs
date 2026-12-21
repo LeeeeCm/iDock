@@ -6,7 +6,7 @@ using System.Windows.Threading;
 
 namespace IDock;
 
-internal sealed class DesktopHost : IDisposable
+internal sealed partial class DesktopHost : IDisposable
 {
     private readonly PreferencesStore? store;
     private readonly bool reduced;
@@ -82,10 +82,12 @@ internal sealed class DesktopHost : IDisposable
         coverage.Tick += (_, _) => { coverage.Stop(); CheckCoverage(); };
         pointer.Tick += (_, _) =>
         {
+            if (Switching) return;
             if (!EdgeBehavior.GetCursorPos(out var p)) return;
             long now=Environment.TickCount64;
             bool pressed=EdgeBehavior.PointerPressed();
             foreach (var screen in screens) screen.Pointer(p.X, p.Y, now, screen.Dock.Interacting, pressed);
+            if (Preferences.StageManager) StagePointer(p,now,pressed);
         };
     }
 
@@ -201,6 +203,8 @@ internal sealed class DesktopHost : IDisposable
     private void Configure()
     {
         if (disposed) return;
+        EndSwitch();
+        HideStage();
         foreach (var screen in screens) screen.Configure();
         UpdatePointer();
         Schedule();
@@ -220,6 +224,7 @@ internal sealed class DesktopHost : IDisposable
         {
             StopReplacement("显示器已变化，已恢复系统任务栏。");
         }
+        if (!displays.SequenceEqual(layoutDisplays)) { EndSwitch(); HideStage(); }
         layoutDisplays=displays;
         for (int i = 0; i < screens.Count; i++) screens[i].Arrange(displays[i]);
     }
@@ -253,6 +258,7 @@ internal sealed class DesktopHost : IDisposable
         if (disposed) return;
         var front = NativeWindows.Front();
         if (front.Own) return;
+        if (front.Handle!=0) history.Touch(front.Handle);
         if (screens.Count == 1) screens[0].Coverage(front);
         else
         {
@@ -269,12 +275,17 @@ internal sealed class DesktopHost : IDisposable
                 screens[i].Coverage(selected);
             }
         }
+        bool full=screens.Any(s=>s.Fullscreen && (front.Transient || EdgeBehavior.Covers(front,s.Monitor)));
+        if (full || (Switching && switchOrigin!=front.Handle && !front.Transient)) EndSwitch();
+        foregroundFullscreen=full;
+        if (stageScreen?.Fullscreen==true) HideStage();
         UpdatePointer();
     }
 
     private void UpdatePointer()
     {
-        pointer.IsEnabled = !disposed && screens.Any(s => s.WatchEdges);
+        pointer.IsEnabled = !disposed && screens.Any(s => s.WatchEdges || Preferences.StageManager && !s.Fullscreen);
+        UpdateBindings();
         if (startKey != null)
             startKey.PassThrough = screens.Any(s => s.SuppressOverlays)
                 ? screens.Where(s => s.SuppressOverlays).Select(s => s.Monitor.Bounds).ToArray() : [];
@@ -297,7 +308,7 @@ internal sealed class DesktopHost : IDisposable
         {
             var state = await Task.Run(windows.Snapshot);
             if (disposed) return;
-            foreach (var screen in screens) screen.Update(state);
+            ApplySnapshot(state);
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or ArgumentException)
         { Timing.Mark("window-scan-failed"); }
@@ -306,6 +317,15 @@ internal sealed class DesktopHost : IDisposable
             scanning = false;
             if (again) { again = false; RequestScan(); }
         }
+    }
+
+    internal void ApplySnapshot(DesktopState state)
+    {
+        if (disposed || screens.Count==0) return;
+        foreach (var screen in screens) screen.Update(state);
+        history.Observe(screens[0].Dock.WindowItems(state),state.Foreground,state.ZOrder);
+        RefreshGalleries();
+        UpdateBindings();
     }
 
     private bool AcquireGuard()
@@ -354,9 +374,9 @@ internal sealed class DesktopHost : IDisposable
         });
         startKey=new StartKey(ToggleStart,() =>
         {
-            warning="无法接管 Windows 键，请点击 Dock 左侧图标打开开始菜单。";
+            warning="快捷键不可用，仍可从 Dock 打开开始菜单和任务视图。";
             Configure();
-        });
+        },Switch);
         UpdatePointer();
         Timing.Mark("desktop-ready");
     }
@@ -380,6 +400,8 @@ internal sealed class DesktopHost : IDisposable
 
     private void StopReplacement(string? reason = null)
     {
+        EndSwitch();
+        HideStage();
         releaseMenu.Stop();
         if (reason!=null) Timing.Mark("release-reason-"+reason);
         Timing.Mark("release-start");
@@ -471,6 +493,7 @@ internal sealed class DesktopHost : IDisposable
             this.host = host;
             Monitor = display;
             Dock = new DockWindow(false, reduced, ProgramsCatalog.Load, host);
+            Dock.Screen=display;
             Dock.ShowPanelRequested += RevealDock;
             Dock.WindowActivatedFromDock += ReturnToApplication;
             Dock.SizeChanged += (_, _) => { if (!Dock.Adjusting || anchor == null) host.Schedule(); };
@@ -524,6 +547,7 @@ internal sealed class DesktopHost : IDisposable
 
         public void Configure()
         {
+            Dock.DismissPreview();
             // An edge change swaps the axes. A Y coordinate from the old
             // edge used as X can move a secondary HWND onto another monitor
             // during the first SizeToContent pass and force a DPI change.
@@ -590,6 +614,8 @@ internal sealed class DesktopHost : IDisposable
         private DockEdge? arrangedEdge;
         public void Arrange(Display screen)
         {
+            if (Monitor!=screen) Dock.DismissPreview();
+            Dock.Screen=screen;
             arrangedEdge=Edge;
             Monitor = screen;
             var area = Available;

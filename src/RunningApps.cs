@@ -21,6 +21,7 @@ internal sealed record RunningApp(string Id, string Name, LaunchTarget Target, W
 
 internal sealed record DesktopState(RunningApp[] Apps, nint Foreground)
 {
+    internal nint[] ZOrder { get; init; }=[];
     public static readonly DesktopState Empty = new([], 0);
     public RunningApp? Active => Apps.FirstOrDefault(a => a.IsActive(Foreground));
     internal DesktopState ForDisplay(nint monitor)
@@ -165,7 +166,7 @@ internal sealed partial class NativeWindows
         IdentifyLaunchers(apps);
         var active = entries.FirstOrDefault(e => e.Window.Handle == lastActive);
         if (active == null || IsIconic(lastActive)) lastActive = 0;
-        return new(apps, lastActive);
+        return new(apps, lastActive) { ZOrder=entries.Select(e=>e.Window.Handle).ToArray() };
     }
 
     public static bool ChangeWindow(LaunchTarget target, WindowRef selected, bool close)

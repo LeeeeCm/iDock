@@ -72,7 +72,7 @@ internal sealed partial class NativeWindows
         return result;
     }
 
-    private static LauncherLinks.ProcessInfo? ProcessInfo(int pid)
+    internal static LauncherLinks.ProcessInfo? ProcessInfo(int pid)
     {
         using var process=OpenProcess(0x1000,false,pid);
         if (process.IsInvalid || !GetProcessTimes(process,out long born,out _,out _,out _)) return null;

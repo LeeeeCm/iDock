@@ -47,6 +47,7 @@ public partial class DockWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            hoverDelay?.Stop();
             if (host!=null) host.Updates.Changed-=RefreshUpdates;
             releaseSettings?.Stop();
             EndAdjustment();
@@ -80,13 +81,13 @@ public partial class DockWindow : Window
         Timing.Mark(show ? "picker-open" : "picker-close");
     }
 
-    private async void Open(Button button, LaunchTarget target, WindowRef? choice = null)
+    private async void Open(Button button, LaunchTarget target, WindowRef? choice = null,bool followDock=true)
     {
         if (busy || closed || !IsEnabled) return;
         busy = true;
         Timing.Mark("input-click");
         Route route;
-        try { route = await router.Open(target, choice); }
+        try { route = await router.Open(target, choice,followDock ? Screen : null); }
         catch (Win32Exception ex) { route = new(ActionKind.Error, ex.Message); }
         finally { busy = false; }
         if (closed || !IsEnabled) return;
@@ -104,19 +105,27 @@ public partial class DockWindow : Window
         {
             menu = ThemedMenu(button, PopupSide);
             menu.Items.Add(new MenuItem { Header = route.Error, IsEnabled = false });
+            if (route.Kind==ActionKind.RestoreDenied && route.Retry is { } denied && host is { Preview:false })
+                MenuAction(menu,"以管理员权限恢复此窗口…",async ()=>
+                {
+                    bool restored=await NativeWindows.RequestRestore(target,denied);
+                    if (closed) return;
+                    Report(restored);
+                    if (restored) WindowActivatedFromDock?.Invoke();
+                });
             if (route.Retry is { } retry)
-                MenuAction(menu,"重试切换",()=>OpenFromMenu(button,target,retry));
+                MenuAction(menu,"重试切换",()=>OpenFromMenu(button,target,retry,followDock));
             menu.IsOpen = true;
         }
     }
 
-    private void OpenFromMenu(Button anchor, LaunchTarget target, WindowRef selected)
+    private void OpenFromMenu(Button anchor, LaunchTarget target, WindowRef selected,bool followDock=true)
     {
         // Release the popup's mouse capture and let WPF finish returning
         // focus before asking Windows to activate the chosen window.
         if (menu is { IsOpen:true }) menu.IsOpen=false;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Input,
-            () => Open(anchor,target,selected));
+            () => Open(anchor,target,selected,followDock));
     }
 
     private void Choose(Button button, LaunchTarget target, WindowRef[] entries)

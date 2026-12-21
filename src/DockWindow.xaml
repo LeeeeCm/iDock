@@ -52,6 +52,7 @@
    <DataTemplate x:Key="PinArt">
     <Grid x:Name="IconUnit">
      <Button x:Name="Pin" Style="{StaticResource IconButton}" Click="Launch" PreviewMouseRightButtonUp="PinMenu"
+             MouseEnter="PreviewEnter" MouseLeave="PreviewLeave" ToolTipOpening="PreviewToolTip"
              Focusable="False" ToolTip="{Binding DisplayName}"
              AutomationProperties.AutomationId="{Binding Id}" AutomationProperties.Name="{Binding DisplayName}"
              Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType=c:DockControl}}"
@@ -143,8 +144,21 @@
 
      <DockPanel Margin="2,0,0,14">
       <Button DockPanel.Dock="Right" ToolTip="收起控制中心" Click="ToggleSettings" FontFamily="Segoe MDL2 Assets">&#xE711;</Button>
+      <Button x:Name="WindowOptions" DockPanel.Dock="Right" Padding="10,4" Margin="0,0,4,0" Click="WindowOptionsClick">窗口管理</Button>
       <TextBlock x:Name="PanelTitle" Text="控制中心" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
      </DockPanel>
+     <StackPanel x:Name="WindowPage" Visibility="Collapsed" Margin="0,0,0,12">
+      <CheckBox x:Name="PreviewWindows" Click="BehaviorChanged" Content="悬停预览窗口"/>
+      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="悬停在应用图标上，预览窗口。点击缩略图可恢复最小化的窗口。"/>
+      <Border Height="1" Background="{DynamicResource Hover}" Margin="6,0,6,9"/>
+      <CheckBox x:Name="SwitchApps" Click="BehaviorChanged" Content="Alt + Tab　应用切换"/>
+      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="轻按切回上一个应用。按住 Alt 浏览，用 ↑ ↓ 选择同一应用的窗口。"/>
+      <CheckBox x:Name="OverviewWindows" Click="BehaviorChanged" Content="Win + Tab　窗口总览"/>
+      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="在各显示器上查看、切换和关闭窗口。按 Esc 退出。"/>
+      <CheckBox x:Name="StageWindows" Click="BehaviorChanged" Content="台前调度"/>
+      <TextBlock Margin="6,2,6,10" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="推到左侧边缘查看最近的应用组。Dock 停靠在左侧时改用右侧。"/>
+      <TextBlock Margin="6,4,6,4" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="快捷键仅在替换任务栏时生效。全屏应用保留系统快捷键。"/>
+     </StackPanel>
      <StackPanel x:Name="BasicSettings">
      <Grid Margin="0,0,0,12">
       <Grid.ColumnDefinitions>

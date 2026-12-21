@@ -41,6 +41,14 @@ internal static class ShellCommands
         Type = 1, Key = new() { Key = key, Flags = flags | (key is 0x5B or 0x5C ? 1u : 0u) }
     };
 
+    // A captured Tab is invisible to Explorer. Mark the modifier as part
+    // of a chord so its real release doesn't also open Start or a menu.
+    internal static void MaskModifier()
+    {
+        Input[] keys=[Press(0xE8,0),Press(0xE8,2)];
+        if (SendInput(2,keys,Marshal.SizeOf<Input>())==1) SendInput(1,[keys[1]],Marshal.SizeOf<Input>());
+    }
+
     // Leave Win-down and every chord untouched. Only for a completed solo tap,
     // precede the matching release with an unassigned key so Explorer doesn't
     // also open Start. If injection is blocked, let the original release through.

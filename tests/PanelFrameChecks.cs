@@ -249,7 +249,7 @@ internal static class PanelFrameChecks
 
     // Exercise full-size panels on a separate test desktop without a
     // taskbar lease, notification service, global hotkeys or Explorer.
-    private static void StartLab(DesktopHost host)
+    internal static void StartLab(DesktopHost host)
     {
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
         var type=typeof(DesktopHost);

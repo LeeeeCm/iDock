@@ -34,6 +34,7 @@ public partial class DockWindow
         Dock.ReducedMotion = reduced;
         Dock.PreviewMouseLeftButtonDown+=(_,_)=>
         {
+            DismissPreview();
             // WM_MOUSEACTIVATE precedes the button event. By the time
             // Click runs, the foreground window can already be this Dock.
             pressedFrom=mouseActivation ?? NativeWindows.ForegroundHandle;
@@ -196,6 +197,8 @@ public partial class DockWindow
             items.Add(new(id, app.Name + " · 最近使用", DockItemKind.Application, false, app.Icon));
         }
         running = groups;
+        if (PreviewGallery!=null && (previewAnchor?.DataContext is not DockItemState shown ||
+            !PreviewGallery.Matches(WindowsFor(shown.Id)))) DismissPreview();
         if (!allItems.SequenceEqual(items))
         {
             allItems=items;
@@ -238,13 +241,13 @@ public partial class DockWindow
             var group=entry.Main;
             var from=anchor==Launchpad ? NativeWindows.ForegroundHandle : pressedFrom ?? NativeWindows.ForegroundHandle;
             pressedFrom=null;
-            var selected = group.Windows.FirstOrDefault(w => w.Handle == from)
-                ?? group.Windows.FirstOrDefault(w => !NativeWindows.Minimized(w)) ?? group.Windows[0];
+            var selected = NativeWindows.Preferred(group.Windows,Screen?.Handle??0,from);
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && !NativeWindows.Minimized(selected))
                 Report(NativeWindows.ChangeWindow(group.Target, selected, false));
-            else if (group.Windows.Length > 1 && (preferences.WindowsClick || group.IsActive(from)))
+            else if (group.Windows.Length > 1 && (preferences.WindowsClick || selected.Handle==from))
                 Choose(anchor, group.Target, group.Windows);
-            else if (ShouldMinimize(preferences.WindowsClick,selected,from,NativeWindows.Minimized(selected)))
+            else if ((Screen==null || Screen.Handle==selected.Monitor) &&
+                ShouldMinimize(preferences.WindowsClick,selected,from,NativeWindows.Minimized(selected)))
                 Report(NativeWindows.ChangeWindow(group.Target, selected, false));
             else Open(anchor, group.Target, selected);
             return;
@@ -268,7 +271,8 @@ public partial class DockWindow
         else if (pin?.Path != null) Report(ShellCommands.Open(pin.Path));
     }
 
-    internal void SelectWindow(RunningApp app, WindowRef entry) => OpenFromMenu(Launchpad, app.Target, entry);
+    internal void SelectWindow(RunningApp app, WindowRef entry) => OpenFromMenu(Launchpad, app.Target, entry,false);
+    internal void SwitchTo(WindowItem item) => Open(Launchpad,item.App.Target,item.Window,false);
 
     private string? PathOf(string id)
     {
@@ -292,6 +296,7 @@ public partial class DockWindow
 
     private void OpenPinMenu(DockItemState item, Button anchor)
     {
+        DismissPreview();
         if (!IsActive) Activate();
         menu = ThemedMenu(anchor, PopupSide);
         if (anchor==Overflow && item.IsPinned)
@@ -330,9 +335,9 @@ public partial class DockWindow
                 MenuAction(menu,"打开启动器",()=>OpenPin(anchor,pin));
             else if (group.Launcher==null && app.LauncherPath==null && app.CanPin &&
                 app.AppId==null && LauncherLinks.LocalExecutable(app.Id) && pin?.Imported==null)
-                MenuAction(menu,"新开窗口",()=>Report(app.Target.Launch()==null))
+                MenuAction(menu,"新开窗口",()=>Report(app.Target.Launch(Screen)==null))
                     .ToolTip="请求应用打开新窗口，单实例应用可能复用已有窗口";
-            var selected = app.Windows.FirstOrDefault(w => w.Handle == desktop.Foreground) ?? app.Windows[0];
+            var selected = NativeWindows.Preferred(app.Windows,Screen?.Handle??0,desktop.Foreground);
             if (NativeWindows.Minimized(selected))
                 MenuAction(menu, "恢复窗口", () => OpenFromMenu(anchor, app.Target, selected));
             else MenuAction(menu, "最小化窗口", () => Report(NativeWindows.ChangeWindow(app.Target, selected, false)));

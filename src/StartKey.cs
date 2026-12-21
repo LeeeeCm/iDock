@@ -41,6 +41,9 @@ internal sealed class StartKey : IDisposable
     private volatile Dispatcher? pump;
     private volatile bool stopped;
     private StartGesture gesture;
+    private SwitchGesture switchGesture;
+    private readonly Action<SwitchCommand>? switchWindow;
+    internal volatile SwitchBindings Bindings;
 
     // Immutable snapshot from the UI thread. Leave solo Win to Windows
     // wherever the pointer would target a disabled Dock.
@@ -58,8 +61,9 @@ internal sealed class StartKey : IDisposable
         return areas.Length != 0 && EdgeBehavior.GetCursorPos(out var p) && OverFullscreen(areas, p);
     }
 
-    public StartKey(Action toggle, Action unavailable)
+    public StartKey(Action toggle, Action unavailable,Action<SwitchCommand>? switchWindow=null)
     {
+        this.switchWindow=switchWindow;
         this.toggle=toggle;
         this.unavailable=unavailable;
         callback=Filter;
@@ -87,9 +91,22 @@ internal sealed class StartKey : IDisposable
         {
             int key=Marshal.ReadInt32(data);
             bool up=message is 0x101 or 0x105;
+            bool tab=key==9;
+            bool navigation=tab || key is 13 or 27 or >=37 and <=40;
+            bool win=navigation && (GetAsyncKeyState(0x5b)<0 || GetAsyncKeyState(0x5c)<0);
+            bool alt=(Marshal.ReadInt32(data,8)&0x20)!=0; // LLKHF_ALTDOWN
+            bool intercepted=switchGesture.Step(key,up,alt,win,tab && GetAsyncKeyState(0x10)<0,
+                navigation && GetAsyncKeyState(0x11)<0,Bindings,out var command);
             bool modified=key is 0x5b or 0x5c &&
                 (GetAsyncKeyState(0x10)<0 || GetAsyncKeyState(0x11)<0 || GetAsyncKeyState(0x12)<0);
-            if (gesture.Step(key,up,modified) && !PassThroughWin() && ShellCommands.ReleaseStartKey((ushort)key))
+            bool start=gesture.Step(key,up,modified);
+            if (command!=SwitchCommand.None)
+            {
+                if (tab && (alt || win)) ShellCommands.MaskModifier();
+                ui.BeginInvoke(DispatcherPriority.Input,()=>{if (!stopped) switchWindow?.Invoke(command);});
+            }
+            if (intercepted) return 1;
+            if (start && !PassThroughWin() && ShellCommands.ReleaseStartKey((ushort)key))
             {
                 ui.BeginInvoke(DispatcherPriority.Input,() => { if (!stopped) toggle(); });
                 return 1;

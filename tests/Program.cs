@@ -110,6 +110,10 @@ class Checks
         if (args is ["--launcher-live",var bodyPid,var launcher]) { LauncherChecks.Live(int.Parse(bodyPid),launcher); return; }
         if (args is ["--launcher-links"]) { LauncherChecks.Run(); return; }
         if (args is ["--window-actions"]) { WindowActionChecks.Run(); return; }
+        if (args is ["--gallery-fixture"]) { GalleryChecks.Fixture(); return; }
+        if (args is ["--gallery"]) { GalleryChecks.Run(); return; }
+        if (args is ["--switching"]) { SwitchingChecks.Run(); return; }
+        if (args is ["--shortcut-input"]) { ShortcutChecks.Run(); return; }
         if (args is ["--window-pair",var token]) { WindowActionChecks.Fixture(token); return; }
         if (args is ["--shell-artwork"]) { ShellArtworkChecks.Run(); return; }
         if (args is ["--dock-rim"]) { RimChecks.Run(); return; }
@@ -226,6 +230,7 @@ class Checks
             return;
         }
         EdgeIntentChecks.Run();
+        SwitchingChecks.Logic();
         LauncherChecks.Ancestry();
         ShellArtworkChecks.Run();
         Check(DockPlacement.Bottom(-2560, -80, 0, 1360, 600, 120, 2) == (-1580, 1234), "negative origin 200%");

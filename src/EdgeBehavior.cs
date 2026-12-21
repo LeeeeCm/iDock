@@ -132,7 +132,7 @@ internal sealed partial class NativeWindows
 
 public partial class DockWindow
 {
-    internal bool Interacting => Picker.IsVisible || Settings.IsVisible || trayPanel != null || menu?.IsOpen == true ||
+    internal bool Interacting => PreviewOpen || Picker.IsVisible || Settings.IsVisible || trayPanel != null || menu?.IsOpen == true ||
         IsMouseCaptureWithin || Dock.IsDraggingItem || IsMouseOver || (IsActive && IsKeyboardFocusWithin &&
             System.Windows.Input.InputManager.Current.MostRecentInputDevice is System.Windows.Input.KeyboardDevice);
     private int slideVersion;
@@ -191,6 +191,7 @@ public partial class DockWindow
 
     internal void Overlay(bool visible, bool top, bool animate)
     {
+        if (!visible) DismissPreview();
         int version = ++slideVersion;
         var (x, y) = preferences.Edge.Direction();
         double distance = preferences.IconSize + 44;

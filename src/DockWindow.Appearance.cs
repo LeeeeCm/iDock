@@ -107,6 +107,10 @@ public partial class DockWindow
         AutoDock.IsChecked = value.AutoHideDock;
         MaximizeHide.IsChecked = value.HideMenuOnMaximize;
         AllowFullscreen.IsChecked = value.AllowInFullscreen;
+        PreviewWindows.IsChecked = value.WindowPreviews;
+        SwitchApps.IsChecked = value.AppSwitcher;
+        OverviewWindows.IsChecked = value.WindowOverview;
+        StageWindows.IsChecked = value.StageManager;
         MaximizeHide.IsEnabled = value.TopBar;
         RunningDots.IsChecked = value.Indicators;
         Recents.IsChecked = value.RecentApps;
@@ -175,6 +179,8 @@ public partial class DockWindow
         TopBar = preferences.TopBar, MenuHide = preferences.MenuHide, LowMemory = preferences.LowMemory,
         AutoHideDock = preferences.AutoHideDock, HideMenuOnMaximize = preferences.HideMenuOnMaximize,
         AllowInFullscreen = preferences.AllowInFullscreen,
+        WindowPreviews=preferences.WindowPreviews, AppSwitcher=preferences.AppSwitcher,
+        WindowOverview=preferences.WindowOverview, StageManager=preferences.StageManager,
         WindowsClick = preferences.WindowsClick, RecentApps = preferences.RecentApps, Indicators = preferences.Indicators
     });
 
@@ -182,6 +188,8 @@ public partial class DockWindow
     {
         AutoHideDock = AutoDock.IsChecked == true, HideMenuOnMaximize = MaximizeHide.IsChecked == true,
         AllowInFullscreen = AllowFullscreen.IsChecked == true,
+        WindowPreviews=PreviewWindows.IsChecked==true, AppSwitcher=SwitchApps.IsChecked==true,
+        WindowOverview=OverviewWindows.IsChecked==true, StageManager=StageWindows.IsChecked==true,
         WindowsClick = WindowsMode.IsChecked == true, Indicators = RunningDots.IsChecked == true,
         RecentApps = Recents.IsChecked == true
     });
@@ -193,15 +201,18 @@ public partial class DockWindow
 
     private void BehaviorOptions(object sender, RoutedEventArgs e) => Options(false, !BehaviorPage.IsVisible);
     private void MoreOptions(object sender, RoutedEventArgs e) => Options(!Details.IsVisible);
-    private void Options(bool advanced, bool behavior = false)
+    private void WindowOptionsClick(object sender,RoutedEventArgs e) => Options(false,windows:!WindowPage.IsVisible);
+    private void Options(bool advanced, bool behavior = false, bool windows=false)
     {
-        PanelTitle.Text = behavior ? "交互设置" : advanced ? "更多自定义" : "控制中心";
+        PanelTitle.Text = windows ? "窗口管理" : behavior ? "交互设置" : advanced ? "更多自定义" : "控制中心";
+        WindowOptions.Content=windows ? "返回" : "窗口管理";
+        WindowPage.Visibility=windows ? Visibility.Visible : Visibility.Collapsed;
         Behavior.ToolTip = Behavior.Content = behavior ? "返回" : "交互";
         Customize.ToolTip = Customize.Content = advanced ? "返回" : "更多自定义";
         BehaviorPage.Visibility = behavior ? Visibility.Visible : Visibility.Collapsed;
-        BasicSettings.Visibility = advanced || behavior ? Visibility.Collapsed : Visibility.Visible;
+        BasicSettings.Visibility = advanced || behavior || windows ? Visibility.Collapsed : Visibility.Visible;
         Details.Visibility = advanced ? Visibility.Visible : Visibility.Collapsed;
-        if (Settings.IsVisible && !Dock.ReducedMotion) Present(behavior ? BehaviorPage : advanced ? Details : BasicSettings, .5);
+        if (Settings.IsVisible && !Dock.ReducedMotion) Present(windows ? WindowPage : behavior ? BehaviorPage : advanced ? Details : BasicSettings, .5);
     }
     private void ToggleTopBar(object sender, RoutedEventArgs e) => Change(preferences with { TopBar = MenuSwitch.IsChecked == true });
     private void ToggleReplacement(object sender, RoutedEventArgs e) => host?.ToggleReplacement();
@@ -293,6 +304,7 @@ public partial class DockWindow
     internal void SystemAction(ShellKey command)
     {
         CollapsePanels();
+        if (command==ShellKey.TaskView && host?.ToggleOverview()==true) return;
         Report(ShellCommands.Invoke(command));
     }
 

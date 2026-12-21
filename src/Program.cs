@@ -7,6 +7,7 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args is ["--restore-window", ..]) return NativeWindows.RestoreOnce(args);
         if (args is ["--taskbar-guard", var parent]) return RunGuard(parent);
         App.Main();
         return Environment.ExitCode;

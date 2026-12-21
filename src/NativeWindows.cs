@@ -15,7 +15,7 @@ internal sealed partial class NativeWindows : IWindows
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint window, StringBuilder text, int capacity);
     [DllImport("user32", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, StringBuilder text, int capacity);
     [DllImport("user32")] private static extern bool IsIconic(nint window);
-    [DllImport("user32")] private static extern bool ShowWindowAsync(nint window, int command);
+    [DllImport("user32",SetLastError=true)] private static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32")] private static extern bool SetForegroundWindow(nint window);
     [DllImport("user32")] private static extern bool IsWindowEnabled(nint window);
     [DllImport("user32")] private static extern nint GetLastActivePopup(nint window);
@@ -81,10 +81,13 @@ internal sealed partial class NativeWindows : IWindows
 
     internal static nint ForegroundHandle => GetForegroundWindow();
 
-    internal static WindowRef? StartOrigin(nint handle)
+    internal static WindowRef? StartOrigin(nint handle) => IsIconic(handle) ? null : WindowIdentity(handle);
+
+    internal static WindowRef? WindowIdentity(nint handle)
     {
         if (handle==0 || GetWindowThreadProcessId(handle,out int pid)==0 || pid==Environment.ProcessId ||
-            !IsWindowVisible(handle) || IsIconic(handle)) return null;
+            !IsWindowVisible(handle) || DwmGetWindowAttribute(handle,14,out int cloaked,sizeof(int))==0 && cloaked!=0)
+            return null;
         using var process=OpenProcess(0x1000,false,pid);
         if (process.IsInvalid || !GetProcessTimes(process,out long born,out _,out _,out _)) return null;
         return new(handle,pid,born,string.Empty);
@@ -131,7 +134,8 @@ internal sealed partial class NativeWindows : IWindows
         if (!restoring && focus!=0 && origin==focus && !IsIconic(focus)) return Task.FromResult(ActionKind.Active);
         // Make the first request in the user's input turn. Do not wait for
         // a remote window to finish restoring on the dispatcher.
-        if (restoring) ShowWindowAsync(handle,9);
+        if (restoring && !ShowWindowAsync(handle,9) && Marshal.GetLastWin32Error()==5 && IsIconic(handle))
+            return Task.FromResult(ActionKind.RestoreDenied);
         if (focus!=0 && focus!=handle && IsIconic(focus)) ShowWindowAsync(focus,9);
         Timing.Mark("focus-request",handle);
         if (focus!=0) SetForegroundWindow(focus);

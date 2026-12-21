@@ -1,7 +1,7 @@
 namespace IDock;
 
 internal sealed record WindowRef(nint Handle, int Pid, long Born, string Title, nint Monitor = default);
-internal enum ActionKind { Started, Pending, Choose, Active, Stale, Denied, Error }
+internal enum ActionKind { Started, Pending, Choose, Active, Stale, Denied, RestoreDenied, Error }
 internal record Route(ActionKind Kind, string? Error = null, WindowRef[]? Choices = null, WindowRef? Retry = null);
 
 internal interface IWindows
@@ -14,7 +14,7 @@ internal sealed class WindowRouter(IWindows windows)
 {
     private readonly Dictionary<LaunchTarget, long> pending = new();
 
-    public async Task<Route> Open(LaunchTarget target, WindowRef? selected = null)
+    public async Task<Route> Open(LaunchTarget target, WindowRef? selected = null, Display? screen=null)
     {
         if (selected == null)
         {
@@ -25,7 +25,7 @@ internal sealed class WindowRouter(IWindows windows)
             {
                 if (pending.GetValueOrDefault(target) > Environment.TickCount64)
                     return new(ActionKind.Pending);
-                string? error = target.Launch();
+                string? error = target.Launch(screen);
                 if (error != null) return new(ActionKind.Error, error);
                 pending[target] = Environment.TickCount64 + 5000;
                 return new(ActionKind.Started);
@@ -35,11 +35,14 @@ internal sealed class WindowRouter(IWindows windows)
             selected = found[0];
         }
 
+        if (screen!=null && windows is NativeWindows && selected.Monitor!=screen.Handle)
+            NativeWindows.Place(target,selected,screen);
         var result = await windows.Activate(target, selected);
         return result switch
         {
             ActionKind.Active => new(result),
             ActionKind.Stale => new(result, "窗口已变化，请重新选择"),
+            ActionKind.RestoreDenied => new(result, "Windows 拒绝恢复此窗口",Retry:selected),
             _ => new(result, "窗口暂时无法切到前台", Retry:selected)
         };
     }
