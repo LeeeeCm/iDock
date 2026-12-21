@@ -203,7 +203,7 @@ foreach ($mode in @('--preview', '--probe --timing --reduce-motion')) {
             'All four positions kept original area'
             Invoke-Button (Find-Button $window Behavior)
             Start-Sleep -Milliseconds 260
-            foreach($id in 'AutoDock','MaximizeHide','RunningDots','Recents','WindowsMode'){
+            foreach($id in 'AutoDock','MaximizeHide','AllowFullscreen','RunningDots','Recents','WindowsMode'){
                 $setting=(Find-Button $window $id).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
                 $oldValue=$setting.Current.ToggleState
                 $setting.Toggle()

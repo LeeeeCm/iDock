@@ -212,6 +212,7 @@
       <TextBlock Margin="6,2,6,6" FontWeight="SemiBold" Text="程序坞"/>
       <CheckBox x:Name="AutoDock" Click="BehaviorChanged" Content="桌面上自动隐藏 Dock"/>
       <CheckBox x:Name="MaximizeHide" Click="BehaviorChanged" Content="最大化时隐藏菜单栏" ToolTip="最大化时 Dock 自动收起，此选项只控制菜单栏"/>
+      <CheckBox x:Name="AllowFullscreen" Click="BehaviorChanged" Content="全屏时允许使用 Dock 和菜单栏" ToolTip="关闭时，全屏应用独占屏幕边缘。最大化窗口不受影响。"/>
       <CheckBox x:Name="RunningDots" Click="BehaviorChanged" Content="显示运行指示点"/>
       <CheckBox x:Name="Recents" Click="BehaviorChanged" Content="保留最近使用的应用"/>
       <CheckBox x:Name="WindowsMode" Click="BehaviorChanged" Content="使用 Windows 点击方式"/>

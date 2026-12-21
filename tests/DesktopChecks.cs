@@ -55,6 +55,8 @@ internal static class DesktopChecks
         Check(!lease.Maintain() && lease.Restore() && !shell.Changes.Contains(replacement), "Explorer restart and HWND reuse");
         Check(!lease.Acquire() && shell.Shown(shell.Primary), "stale snapshot rejected");
         var screen = new PixelRect(-2560, -80, 0, 1520);
+        Check(StartKey.OverFullscreen([screen],new() { X=-1,Y=0 }) &&
+            !StartKey.OverFullscreen([screen],new() { X=0,Y=0 }), "Win passthrough limited to fullscreen display");
         Check(DockEdge.Left.Place(screen, -2560, 160, 800, 1.5) == (-2556,320) &&
               DockEdge.Right.Place(screen, 0, 160, 800, 1.5) == (-164,320), "overlay coordinates at 150 percent");
         Check(DockEdge.Left.Near(screen, -2555, 0, 9) && !DockEdge.Left.Near(screen,-2561,0,9) &&
@@ -69,8 +71,10 @@ internal static class DesktopChecks
         string file = Path.Combine(root, "prefs.json");
         var store = new PreferencesStore(file);
         Check(store.Load().TopBar && !File.Exists(file), "no write on load");
+        File.WriteAllText(file, "{\"Version\":1,\"MenuHide\":\"Never\"}");
+        Check(store.Load() is { AllowInFullscreen:false, MenuHide:MenuHiding.Never }, "existing preferences default to quiet fullscreen");
         var prefs = new DesktopPreferences { IconSize = 66, TopBar = false, Finish = Finish.Frost, Magnify = false,
-            MenuHide = MenuHiding.Desktop, AutoHideDock = true, HideMenuOnMaximize = true, Indicators = false, RecentApps = false, WindowsClick = true,
+            MenuHide = MenuHiding.Desktop, AutoHideDock = true, HideMenuOnMaximize = true, AllowInFullscreen = true, Indicators = false, RecentApps = false, WindowsClick = true,
             Spacing = 14, Zoom = 36, Roundness = 83, Refraction = 58, Response = 66, TaskView = true, RecycleBin = true,
             Pins = [new("Files"), new(Guid.NewGuid().ToString("N"), root, true)] };
         Check(store.Save(prefs) && store.Save(prefs), "first write and atomic update");
@@ -298,6 +302,9 @@ internal static class DesktopChecks
             int x = edge == DockEdge.Left ? b.Left : edge == DockEdge.Right ? b.Right - 1 : cx;
             int y = edge == DockEdge.Top ? b.Top : edge == DockEdge.Bottom ? b.Bottom - 1 : cy;
             screen.Pointer(x, y, 30, false);
+            Check(!screen.WatchEdges && !window.IsHitTestVisible && window.Opacity == 0, "fullscreen ignores edge " + edge);
+            screen.Coverage(new(77, display.Work, true, false));
+            screen.Pointer(x, y, 30, false);
             if (!window.Dock.ReducedMotion)
             {
                 var slide = (System.Windows.Media.TranslateTransform)window.Body.RenderTransform;
@@ -336,7 +343,7 @@ internal static class DesktopChecks
         Check(screen.Covered && !window.Topmost && !screen.TopBar!.Topmost, "independent menu hide on maximize");
         Configure(new() { MenuHide = MenuHiding.Always });
         Check(!window.Topmost && screen.TopBar!.Topmost, "maximized menu independent from desktop auto-hide");
-        Configure(new());
+        Configure(new() { AllowInFullscreen = true });
         screen.Coverage(new(77, b, false, false));
         screen.Arrange(display);
         int mid = b.Left + b.Width / 2;
@@ -361,6 +368,8 @@ internal static class DesktopChecks
             Configure(new() { MenuHide = mode });
             Check(bar.Topmost == (mode is MenuHiding.Never or MenuHiding.FullScreen), "desktop menu " + mode);
             screen.Coverage(new(77, b, false, false));
+            Check(!bar.Topmost && !window.Topmost && !screen.WatchEdges, "fullscreen overrides menu " + mode);
+            Configure(new() { MenuHide = mode, AllowInFullscreen = true });
             Check(bar.Topmost == (mode is MenuHiding.Never or MenuHiding.Desktop), "full menu " + mode);
             screen.Coverage(default);
         }

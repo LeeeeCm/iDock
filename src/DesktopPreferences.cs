@@ -19,6 +19,7 @@ internal sealed record DesktopPreferences
     public MenuHiding MenuHide { get; init; } = MenuHiding.FullScreen;
     public bool AutoHideDock { get; init; }
     public bool HideMenuOnMaximize { get; init; }
+    public bool AllowInFullscreen { get; init; }
     public bool WindowsClick { get; init; }
     public bool Indicators { get; init; } = true;
     public bool RecentApps { get; init; } = true;

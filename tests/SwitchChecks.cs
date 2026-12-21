@@ -58,6 +58,11 @@ internal static class SwitchChecks
         Verify(dock.AutoDock,false);
         Verify(dock.WindowsMode,false);
         Verify(dock.MaximizeHide,false);
+        Verify(dock.AllowFullscreen,false);
+        dock.AllowFullscreen.IsChecked=true;
+        dock.AllowFullscreen.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!host.Preferences.AllowInFullscreen || host.Preferences.HideMenuOnMaximize)
+            throw new Exception("Fullscreen preference must be independent of maximize");
         Pump(270);
         dock.Recents.IsChecked=false;
         Pump(60);
@@ -88,6 +93,7 @@ internal static class SwitchChecks
         }
         Click(dock.Behavior);
         Verify(dock.Recents,false);
+        Verify(dock.AllowFullscreen,true);
         Verify(dock.WindowsMode,true);
         dock.CollapsePanels();
         Pump(310);

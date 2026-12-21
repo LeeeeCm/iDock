@@ -42,6 +42,22 @@ internal sealed class StartKey : IDisposable
     private volatile bool stopped;
     private StartGesture gesture;
 
+    // Immutable snapshot from the UI thread. Leave solo Win to Windows
+    // wherever the pointer would target a disabled Dock.
+    internal volatile PixelRect[] PassThrough = [];
+    internal static bool OverFullscreen(PixelRect[] areas, EdgeBehavior.CursorPoint p)
+    {
+        foreach (var b in areas)
+            if (p.X >= b.Left && p.X < b.Right && p.Y >= b.Top && p.Y < b.Bottom) return true;
+        return false;
+    }
+
+    private bool PassThroughWin()
+    {
+        var areas = PassThrough;
+        return areas.Length != 0 && EdgeBehavior.GetCursorPos(out var p) && OverFullscreen(areas, p);
+    }
+
     public StartKey(Action toggle, Action unavailable)
     {
         this.toggle=toggle;
@@ -73,7 +89,7 @@ internal sealed class StartKey : IDisposable
             bool up=message is 0x101 or 0x105;
             bool modified=key is 0x5b or 0x5c &&
                 (GetAsyncKeyState(0x10)<0 || GetAsyncKeyState(0x11)<0 || GetAsyncKeyState(0x12)<0);
-            if (gesture.Step(key,up,modified) && ShellCommands.ReleaseStartKey((ushort)key))
+            if (gesture.Step(key,up,modified) && !PassThroughWin() && ShellCommands.ReleaseStartKey((ushort)key))
             {
                 ui.BeginInvoke(DispatcherPriority.Input,() => { if (!stopped) toggle(); });
                 return 1;

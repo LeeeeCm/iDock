@@ -262,7 +262,13 @@ internal sealed class DesktopHost : IDisposable
         UpdatePointer();
     }
 
-    private void UpdatePointer() => pointer.IsEnabled = !disposed && screens.Any(s => s.WatchEdges);
+    private void UpdatePointer()
+    {
+        pointer.IsEnabled = !disposed && screens.Any(s => s.WatchEdges);
+        if (startKey != null)
+            startKey.PassThrough = screens.Any(s => s.SuppressOverlays)
+                ? screens.Where(s => s.SuppressOverlays).Select(s => s.Monitor.Bounds).ToArray() : [];
+    }
 
     private void RequestScan()
     {
@@ -341,6 +347,7 @@ internal sealed class DesktopHost : IDisposable
             warning="无法接管 Windows 键，请点击 Dock 左侧图标打开开始菜单。";
             Configure();
         });
+        UpdatePointer();
         Timing.Mark("desktop-ready");
     }
 
@@ -426,10 +433,12 @@ internal sealed class DesktopHost : IDisposable
         private bool closing, exposed, menuExposed;
         public bool Covered { get; private set; }
         internal bool Fullscreen { get; private set; }
+        internal bool SuppressOverlays => Fullscreen && !host.Preferences.AllowInFullscreen;
         private bool HideDock => Covered || host.Preferences.AutoHideDock;
-        private bool HideMenu => bar != null && (Covered && !Fullscreen ? host.Preferences.HideMenuOnMaximize :
-            EdgeBehavior.HideMenu(host.Preferences.MenuHide, Fullscreen));
-        internal bool WatchEdges => HideDock || HideMenu;
+        private bool HideMenu => bar != null && (Covered && !Fullscreen
+            ? host.Preferences.HideMenuOnMaximize
+            : SuppressOverlays || EdgeBehavior.HideMenu(host.Preferences.MenuHide, Fullscreen));
+        internal bool WatchEdges => !SuppressOverlays && (HideDock || HideMenu);
         internal MenuBar? TopBar => bar;
         private long leaveAfter, menuLeaveAfter;
         private Foreground lastExternal;
@@ -640,7 +649,7 @@ internal sealed class DesktopHost : IDisposable
             exposed = false;
             menuExposed = false;
             anchor = null;
-            if (now) Dock.CollapsePanels();
+            if (now && !SuppressOverlays) Dock.CollapsePanels();
             SetVisibility(host.glass!=null);
             host.Schedule();
             Timing.Mark(fullscreen ? "overlay-hide" : now ? "overlay-maximize" : "overlay-exit", Monitor.Handle);
@@ -695,6 +704,7 @@ internal sealed class DesktopHost : IDisposable
 
         private void RevealDock()
         {
+            if (SuppressOverlays) return;
             waitForEdgeExit=false;
             if (!HideDock || exposed) return;
             exposed = true;
@@ -704,6 +714,17 @@ internal sealed class DesktopHost : IDisposable
 
         private void SetVisibility(bool animate=false)
         {
+            // Fullscreen takes precedence over pending reveals, open panels and
+            // menu policy. Finish immediately even during a slide on this screen.
+            Dock.IsEnabled = !SuppressOverlays;
+            if (bar != null) bar.IsEnabled = !SuppressOverlays;
+            if (SuppressOverlays)
+            {
+                exposed = menuExposed = waitForEdgeExit = false;
+                Dock.DismissForFullscreen();
+                retiring?.Close();
+                animate = false;
+            }
             bool show = !HideDock || exposed;
             Dock.Overlay(show, true, animate && Dock.IsHitTestVisible!=show);
             bool showMenu = !HideMenu || menuExposed;

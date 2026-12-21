@@ -60,6 +60,7 @@ public partial class DockWindow : Window
 
     internal void SetPicker(bool show, bool desktop = true)
     {
+        if (show && !IsEnabled) return;
         bool switching = show && Picker.IsVisible && Picker.IsHitTestVisible;
         StopLoading();
         desktopTab = desktop;
@@ -87,7 +88,7 @@ public partial class DockWindow : Window
         try { route = await router.Open(target, choice); }
         catch (Win32Exception ex) { route = new(ActionKind.Error, ex.Message); }
         finally { busy = false; }
-        if (closed) return;
+        if (closed || !IsEnabled) return;
         Timing.Mark(route.Kind.ToString());
         if (route.Kind==ActionKind.Active) WindowActivatedFromDock?.Invoke();
         if (route.Choices is { } entries)

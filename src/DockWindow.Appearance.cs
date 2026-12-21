@@ -106,6 +106,7 @@ public partial class DockWindow
         MenuSwitch.IsChecked = value.TopBar;
         AutoDock.IsChecked = value.AutoHideDock;
         MaximizeHide.IsChecked = value.HideMenuOnMaximize;
+        AllowFullscreen.IsChecked = value.AllowInFullscreen;
         MaximizeHide.IsEnabled = value.TopBar;
         RunningDots.IsChecked = value.Indicators;
         Recents.IsChecked = value.RecentApps;
@@ -113,6 +114,7 @@ public partial class DockWindow
         ClickHelp.Text = value.WindowsClick ? "再次点击最小化，多窗口时先选择。" : "点击回到应用，右键选窗口。按住 Alt 点击可最小化。";
         MenuModes.IsEnabled = value.TopBar;
         MenuHelp.Text = !value.TopBar ? "在控制中心开启顶部菜单栏后可设置。" :
+            !value.AllowInFullscreen ? "当前仅在桌面应用以上设置。全屏时两栏始终隐藏，移到边缘也不会唤出。" :
             value.Edge == DockEdge.Top ? "移到顶部唤出菜单栏。顶部停靠的 Dock 在菜单栏下方展开。" :
             "指针移到屏幕顶部唤出菜单栏。Dock 在自己的停靠边缘展开。";
         foreach (var (button, mode) in new[] { (FullOnly, MenuHiding.FullScreen), (DesktopOnly, MenuHiding.Desktop),
@@ -172,12 +174,14 @@ public partial class DockWindow
         Pins = preferences.Pins, KnownWindowsPins = preferences.KnownWindowsPins,
         TopBar = preferences.TopBar, MenuHide = preferences.MenuHide, LowMemory = preferences.LowMemory,
         AutoHideDock = preferences.AutoHideDock, HideMenuOnMaximize = preferences.HideMenuOnMaximize,
+        AllowInFullscreen = preferences.AllowInFullscreen,
         WindowsClick = preferences.WindowsClick, RecentApps = preferences.RecentApps, Indicators = preferences.Indicators
     });
 
     private void BehaviorChanged(object sender, RoutedEventArgs e) => Change(preferences with
     {
         AutoHideDock = AutoDock.IsChecked == true, HideMenuOnMaximize = MaximizeHide.IsChecked == true,
+        AllowInFullscreen = AllowFullscreen.IsChecked == true,
         WindowsClick = WindowsMode.IsChecked == true, Indicators = RunningDots.IsChecked == true,
         RecentApps = Recents.IsChecked == true
     });
@@ -235,8 +239,18 @@ public partial class DockWindow
         if (Settings.IsVisible) Dismiss(Settings);
     }
 
+    internal void DismissForFullscreen()
+    {
+        StopLens();
+        if (menu != null) menu.IsOpen = false;
+        trayPanel?.Close();
+        StopLoading();
+        Picker.Visibility = Settings.Visibility = Visibility.Collapsed;
+    }
+
     internal void OpenSettings()
     {
+        if (!IsEnabled) return;
         host?.RefreshStartup();
         ShowPanelRequested?.Invoke();
         if (Picker.IsVisible) { SetPicker(false); Picker.Visibility = Visibility.Collapsed; }
@@ -298,6 +312,7 @@ public partial class DockWindow
 
     internal void ShowStart()
     {
+        if (!IsEnabled) return;
         var origin=NativeWindows.StartOrigin(NativeWindows.ForegroundHandle);
         ShowPanelRequested?.Invoke();
         OpenDockPanel(Start,PanelPage.Start);
@@ -311,7 +326,7 @@ public partial class DockWindow
     private void OpenTray(object sender, RoutedEventArgs e) => OpenDockPanel(ControlCenter, PanelPage.Tray);
     private void OpenDockPanel(Button anchor, PanelPage page)
     {
-        if (host == null) return;
+        if (host == null || !IsEnabled) return;
         CollapsePanels();
         if (trayPanel?.Anchor == anchor && trayPanel.IsHitTestVisible) { trayPanel.ExitPanel(); return; }
         if (trayPanel?.Anchor == anchor && trayPanel.IsVisible)
