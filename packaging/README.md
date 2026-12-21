@@ -33,4 +33,4 @@ pwsh -File packaging/Build-Installer.ps1 -Wix ./.artifacts/wix/wix.exe
 
 同版本替换先上传候选包并回读验证，再交换附件名并更新说明与标签。公开回读通过后才移除前一个附件。若因网络故障中止，先核查当前标签、发布说明和各附件的摘要，保留可恢复的旧附件，不要直接覆盖。
 
-可在构建后用 `tests/bin/Release/net8.0-windows/DockChecks.exe --verify-online 0.0.1` 核对公开清单。要检查指定文件，使用 `--verify-update <版本> <含签名的发布说明文件> <安装程序路径>`。
+可在构建后用 `tests/bin/Release/net8.0-windows/DockChecks.exe --verify-online 0.0.2` 核对公开清单。要检查指定文件，使用 `--verify-update <版本> <含签名的发布说明文件> <安装程序路径>`。

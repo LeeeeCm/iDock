@@ -4,7 +4,7 @@
   <p><strong>为 Windows 11 设计的悬浮程序坞与顶部菜单栏</strong></p>
   <p>常用应用放在手边，最大化时把空间还给窗口。每块显示器都能独立唤出 Dock。</p>
   <p>
-    <a href="https://github.com/LeeeeCm/iDock/releases/download/0.0.1/iDock-0.0.1-Setup-x64.exe"><strong>下载 iDock 0.0.1 · Windows x64 · 54.2 MiB</strong></a>
+    <a href="https://github.com/LeeeeCm/iDock/releases/download/0.0.2/iDock-0.0.2-Setup-x64.exe"><strong>下载 iDock 0.0.2 · Windows x64 · 54.2 MiB</strong></a>
     &nbsp; · &nbsp; <a href="https://github.com/LeeeeCm/iDock/releases/latest">发布说明与校验值</a>
     &nbsp; · &nbsp; <a href="LICENSE">MIT 许可证</a>
   </p>
@@ -16,7 +16,7 @@
 
 ## 快速开始
 
-1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/download/0.0.1/iDock-0.0.1-Setup-x64.exe)，双击安装。已内置 .NET 8 桌面运行时，仅安装到当前用户。
+1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/download/0.0.2/iDock-0.0.2-Setup-x64.exe)，双击安装。已内置 .NET 8 桌面运行时，仅安装到当前用户。
 2. **先体验**　在开始菜单打开「iDock 预览」。它保留系统任务栏，不保存修改，也不接管 Windows 键。
 3. **正式使用**　退出预览，双击桌面的 iDock。默认在登录 Windows 后启动。点击 Dock 右侧方块，在控制中心首页即可关闭「开机自启动」。关闭不影响当前会话，更新时保留选择。
 
@@ -170,7 +170,7 @@ Windows 11 x64，双屏缩放 100% 和 150%，开启液态玻璃、顶栏和硬�
 
 在正式模式打开 **控制中心 → 更多自定义 → 检查更新**。只有主动点击才会联系 GitHub。发现更高版本后，由你决定是否安装。客户端验证更新签名、版本、文件大小及 SHA-256，校验失败会停止安装。
 
-**已装过旧版 0.0.1？** 同版本重新发布不会触发升级提示。请先退出旧版，再手动安装最新 EXE。曾用旧免安装版的 `Install.cmd` 开启登录启动时，请先运行原目录的 `Disable.cmd`。
+**从 0.0.1 升级**　可通过上面的「检查更新」安装 0.0.2。如果早期版本没有这个入口，请先退出 iDock，再手动运行安装包。曾用旧免安装版的 `Install.cmd` 开启登录启动时，请先运行原目录的 `Disable.cmd`。
 
 <details>
 <summary>安装包校验、隐私和恢复方法</summary>
@@ -178,7 +178,7 @@ Windows 11 x64，双屏缩放 100% 和 150%，开启液态玻璃、顶栏和硬�
 更新包已做应用内签名，尚无 Windows 发布者证书，首次下载可能出现 SmartScreen 提示。可在下载目录运行以下命令，与[发布说明](https://github.com/LeeeeCm/iDock/releases/latest)里的摘要比对。
 
 ```powershell
-Get-FileHash .\iDock-0.0.1-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\iDock-0.0.2-Setup-x64.exe -Algorithm SHA256
 ```
 
 玻璃取景仅在本机处理，Windows 键接管不记录输入内容。偏好设置保存在 `%LOCALAPPDATA%\iDock\desktop-v1.json`。受保护窗口、远程桌面和录屏工具可能影响玻璃显示。
