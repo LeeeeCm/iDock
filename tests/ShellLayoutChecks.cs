@@ -73,7 +73,111 @@ internal static class ShellLayoutChecks
         public bool Exposed=>exposed.Any(x=>x!=0);
         public bool LostProtection=>unprotected!=0;
     }
-    public static void Run(bool stress=false,bool force=false)
+    [System.Runtime.InteropServices.DllImport("user32")] private static extern bool SetForegroundWindow(nint hwnd);
+    [System.Runtime.InteropServices.DllImport("user32")] private static extern bool IsZoomed(nint hwnd);
+    [System.Runtime.InteropServices.DllImport("user32",EntryPoint="FindWindowW",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern nint FindWindow(string? type,string name);
+    [System.Runtime.InteropServices.DllImport("user32",EntryPoint="SystemParametersInfoW")]
+    private static extern bool SetArea(uint code,uint param,ref PixelRect area,uint flags);
+    [System.Runtime.InteropServices.DllImport("user32",EntryPoint="SendMessageTimeoutW")]
+    private static extern nint Notify(nint hwnd,uint message,nint w,nint l,uint flags,uint timeout,out nint result);
+
+    private static void ResetWorkArea()
+    {
+        var listener=FindWindow(null,"iDock work area");
+        if (listener==0 || WindowTarget.GetWindowThreadProcessId(listener,out int pid)==0)
+            throw new Exception("Missing guard listener");
+        using var guard=System.Diagnostics.Process.GetProcessById(pid);
+        if (guard.MainModule?.FileName!=Environment.ProcessPath || pid==Environment.ProcessId)
+            throw new Exception("Unexpected work area listener");
+        var screens=Display.All();
+        foreach(var screen in screens)
+        {
+            var reset=screen.Work with {Top=screen.Bounds.Top};
+            var timer=System.Diagnostics.Stopwatch.StartNew();
+            if (!SetArea(0x2f,0,ref reset,0) || !screen.MissingMenuInset())
+                throw new Exception("Could not simulate a shell reset");
+            // The host UI is blocked here. The independent guard must repair
+            // the top edge before returning, without waiting for a heartbeat.
+            if (Notify(listener,0x001a,0x2f,0,0x22,500,out _)==0 || !Display.All().SequenceEqual(screens))
+                throw new Exception("Work area remained wrong after WM_SETTINGCHANGE");
+            Console.WriteLine($"PASS work area reset on {screen.Handle} repaired in {timer.Elapsed.TotalMilliseconds:F1}ms");
+        }
+    }
+
+    private static void SwitchAndMaximize(Dictionary<nint,Window> maximized)
+    {
+        var displays=Display.All();
+        var anchors=maximized.ToDictionary(pair=>pair.Key,pair=>new System.Windows.Interop.WindowInteropHelper(pair.Value).Handle);
+        var menus=Application.Current.Windows.OfType<MenuBar>().Select(w=>new System.Windows.Interop.WindowInteropHelper(w).Handle)
+            .ToDictionary(h=>WindowTarget.MonitorFromWindow(h,0));
+        int samples=0, switches=0;
+        using var stop=new CancellationTokenSource();
+        var watch=Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                var current=Display.All();
+                if (current.Length!=displays.Length) throw new Exception("Display count changed");
+                foreach (var screen in current)
+                {
+                    var expected=displays.Single(d=>d.Handle==screen.Handle);
+                    if (screen.Work!=expected.Work || !Display.GetWindowRect(menus[screen.Handle],out var menu) ||
+                        menu.Top!=screen.Bounds.Top || menu.Bottom!=expected.Work.Top ||
+                        DwmGetWindowAttribute(anchors[screen.Handle],9,out var frame,16)!=0 || frame.Top!=expected.Work.Top)
+                        throw new Exception($"Unstable menu, work area or maximized frame on {screen.Handle} at sample {samples}: {screen.Work}");
+                }
+                samples++;
+                Thread.Sleep(5);
+            }
+        });
+        try
+        {
+            using var peer=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!,"--latency-window")
+                { UseShellExecute=false })!;
+            try
+            {
+                for(int i=0;i<100 && peer.MainWindowHandle==0;i++) { Pump(30); peer.Refresh(); }
+                var h=peer.MainWindowHandle;
+                if (h==0) throw new Exception("Missing external fixture");
+                void Focus(nint target)
+                {
+                    if (!SetForegroundWindow(target) && NativeWindows.ForegroundHandle!=target)
+                        System.Windows.Automation.AutomationElement.FromHandle(target).SetFocus();
+                    for(int i=0;i<20 && NativeWindows.ForegroundHandle!=target;i++) Pump(20);
+                    if (NativeWindows.ForegroundHandle!=target)
+                        throw new Exception($"Foreground switch {switches} failed: {NativeWindows.ForegroundHandle} expected {target}");
+                    switches++;
+                    Pump(110);
+                }
+                foreach (var screen in displays)
+                {
+                    Display.SetWindowPos(h,0,screen.Work.Left+120,screen.Work.Top+130,520,310,0x14);
+                    Pump(200);
+                    for(int i=0;i<5;i++)
+                    {
+                        Focus(h);
+                        ShowWindowAsync(h,3);
+                        Pump(340);
+                        if (!IsZoomed(h) || DwmGetWindowAttribute(h,9,out var frame,16)!=0 ||
+                            frame.Top!=screen.Work.Top || frame.Bottom!=screen.Work.Bottom)
+                            throw new Exception("External maximized window missed work area");
+                        Focus(anchors[screen.Handle]);
+                        Focus(h);
+                        ShowWindowAsync(h,9);
+                        Pump(280);
+                        if (IsZoomed(h)) throw new Exception("Restore failed");
+                        Focus(anchors[screen.Handle]);
+                    }
+                }
+            }
+            finally { if (!peer.HasExited) peer.CloseMainWindow(); }
+        }
+        finally { stop.Cancel(); watch.GetAwaiter().GetResult(); }
+        if (samples<100) throw new Exception("Insufficient stability samples");
+        Console.WriteLine($"PASS {displays.Length*5} maximize/restore cycles, {switches} focus checks, {samples} samples per display");
+    }
+    public static void Run(bool stress=false,bool force=false,bool stability=false)
     {
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -140,6 +244,12 @@ internal static class ShellLayoutChecks
                 Console.WriteLine("PASS reservations and taskbars");
             }
             Settle(true);
+            if (stability)
+            {
+                SwitchAndMaximize(maximized);
+                ResetWorkArea();
+                CheckFrames(Display.All());
+            }
             if (!original.All(TaskbarOpacity.Transparent)) throw new Exception("Missing zero alpha");
             if (force)
             {
@@ -162,6 +272,11 @@ internal static class ShellLayoutChecks
                 forced.Dispose();
                 if (forced.LostProtection) throw new Exception("Native taskbar could paint during a forced show");
                 if (new ExplorerTrays().Visible().Length!=0) throw new Exception("Show flag not reset after burst");
+                var recovered=Display.All();
+                if (recovered.Length!=before.Length || recovered.Any(s=>s.Work!=s.Bounds with { Top=s.Bounds.Top+AppBars.MenuHeight(s) }))
+                    throw new Exception("Menu reservation not restored after forced taskbar show");
+                CheckFrames(recovered);
+                Console.WriteLine($"PASS recovered menu and maximized frames on {recovered.Length} displays after forced show");
                 Console.WriteLine("PASS forced shell show requests remained transparent");
             }
             using var probe=new VisibilityProbe(original);

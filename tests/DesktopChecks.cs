@@ -55,6 +55,20 @@ internal static class DesktopChecks
         Check(!lease.Maintain() && lease.Restore() && !shell.Changes.Contains(replacement), "Explorer restart and HWND reuse");
         Check(!lease.Acquire() && shell.Shown(shell.Primary), "stale snapshot rejected");
         var screen = new PixelRect(-2560, -80, 0, 1520);
+        var display=new Display(5,screen,screen,false,1.5);
+        var (top,claim)=MenuReservations.Plan(display,null,true);
+        Check(top==-34 && claim!=null,"negative origin reservation");
+        var moved=screen with { Top=120,Right=-160 };
+        var resized=display with { Bounds=moved, Work=moved with { Top=166 } };
+        Check(MenuReservations.Plan(resized,claim,false)==(120,null),"release after resolution and origin change");
+        var (scaled,next)=MenuReservations.Plan(resized with { Scale=1 },claim,true);
+        Check(scaled==151 && next?.Before==0,"DPI change preserves initial inset");
+        Check(MenuReservations.Plan(resized with { Work=moved with { Top=205 } },claim,false)==(205,null),
+            "foreign reservation survives release");
+        var work=screen with { Top=top };
+        Check(NativeWindows.NeedsFit(display,work,screen with { Left=-2564,Top=-83 }) &&
+            !NativeWindows.NeedsFit(display,work,work) && !NativeWindows.NeedsFit(display,work,screen with { Right=-400 }),
+            "fit DPI frame drift, skip aligned or partial windows");
         Check(StartKey.OverFullscreen([screen],new() { X=-1,Y=0 }) &&
             !StartKey.OverFullscreen([screen],new() { X=0,Y=0 }), "Win passthrough limited to fullscreen display");
         Check(DockEdge.Left.Place(screen, -2560, 160, 800, 1.5) == (-2556,320) &&

@@ -94,6 +94,7 @@ class Checks
         if (args is ["--tray-owner-late"]) { TrayInteractionChecks.Owner(true); return; }
         if (args is ["--tray-audit"]) { TrayInteractionChecks.Audit(); return; }
         if (args is ["--workarea"]) { ShellLayoutChecks.Run(); return; }
+        if (args is ["--workarea-stability"]) { ShellLayoutChecks.Run(stability:true); return; }
         if (args is ["--workarea-stress"]) { ShellLayoutChecks.Run(true); return; }
         if (args is ["--tray-show-stress"]) { ShellLayoutChecks.Run(force:true); return; }
         if (args is ["--transitions"]) { ShellLayoutChecks.Motion(); return; }

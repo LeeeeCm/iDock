@@ -75,6 +75,10 @@ function Get-TraySnapshot {
 function Get-Status($before) {
     ($before | ForEach-Object { "$($_.Handle) visible=$([TaskbarCheck]::IsWindowVisible($_.Handle)) layer=$([TaskbarCheck]::Layer($_.Handle)) area=$([TaskbarCheck]::Work($_.Monitor))" }) -join ' | '
 }
+function Test-Topmost($window) {
+    # Layered tool windows do not always expose the UIA WindowPattern.
+    return ([TaskbarCheck]::GetWindowLongW($window.Current.NativeWindowHandle,-20) -band 8) -ne 0
+}
 function Invoke-Control($window,$id) {
     $property=[System.Windows.Automation.AutomationElement]::AutomationIdProperty
     $condition=[System.Windows.Automation.PropertyCondition]::new($property,$id)
@@ -122,9 +126,12 @@ try {
     "Visible samples=$reveals"
     $root=[System.Windows.Automation.AutomationElement]::RootElement
     $filter=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$proc.Id)
-    $all=@($root.FindAll('Children',$filter) | Where-Object { $_.Current.Name -like 'iDock*' })
+    $all=@($root.FindAll('Children',$filter) | Where-Object {
+        $_.Current.Name -like 'iDock*' -and [TaskbarCheck]::IsWindowVisible($_.Current.NativeWindowHandle) -and
+        $_.Current.BoundingRectangle.Width -gt 0
+    })
     $docks=@($all | Where-Object { $_.Current.Name -eq 'iDock' })
-    foreach($item in $all){ "Window bounds=$($item.Current.BoundingRectangle) topmost=$($item.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost)" }
+    foreach($item in $all){ "Window bounds=$($item.Current.BoundingRectangle) topmost=$(Test-Topmost $item)" }
     if (@($original | Where-Object { [TaskbarCheck]::IsWindowVisible($_.Handle) }).Count -gt 0) { throw 'Some taskbars are still visible' }
     if ($docks.Count -ne [Windows.Forms.Screen]::AllScreens.Count) { throw 'Missing screen dock' }
     $menus=@($all | Where-Object { $_.Current.Name -like 'iDock *' })
@@ -222,14 +229,14 @@ try {
         if (!$sample) { throw 'No fixture window' }
         $sampleWindow=$sample.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
         if ([TaskbarCheck]::GetForegroundWindow() -ne $sample.Current.NativeWindowHandle) {
-            [void][TaskbarCheck]::SetForegroundWindow($sample.Current.NativeWindowHandle)
+            if (![TaskbarCheck]::SetForegroundWindow($sample.Current.NativeWindowHandle)) { $sample.SetFocus() }
         }
         Start-Sleep -Milliseconds 350
         $mon=[TaskbarCheck]::MonitorFromWindow($sample.Current.NativeWindowHandle,0)
         $fixtureBar=[pscustomobject]@{Work=$activeWork[$mon]}
         $normal=[TaskbarCheck]::Work($mon)
         $others=@($all | Where-Object { [TaskbarCheck]::MonitorFromWindow($_.Current.NativeWindowHandle,0) -ne $mon })
-        $unaffected=@($others | ForEach-Object { $_.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost })
+        $unaffected=@($others | ForEach-Object { (Test-Topmost $_) })
         $sampleWindow.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
         Start-Sleep -Milliseconds 650
         $freed=[TaskbarCheck]::Work($mon)
@@ -243,9 +250,9 @@ try {
         if ([TaskbarCheck]::GetForegroundWindow() -ne $sample.Current.NativeWindowHandle) { throw 'Fixture not in foreground' }
         $fixtureDock = $docks | Where-Object { [TaskbarCheck]::MonitorFromWindow($_.Current.NativeWindowHandle,0) -eq $mon } | Select-Object -First 1
         $fixtureMenu=$all | Where-Object { $_.Current.Name -like 'iDock *' -and [TaskbarCheck]::MonitorFromWindow($_.Current.NativeWindowHandle,0) -eq $mon } | Select-Object -First 1
-        if ($normal -ne $freed -or $freed -ne $fixtureBar.Work -or $trace -notmatch "overlay-maximize $mon" -or !$fixtureMenu.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost -or $fixtureDock.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost) {throw 'Maximization changed work area, left Dock visible or did not preserve menu'}
+        if ($normal -ne $freed -or $freed -ne $fixtureBar.Work -or $trace -notmatch "overlay-maximize $mon" -or !(Test-Topmost $fixtureMenu) -or (Test-Topmost $fixtureDock)) {throw 'Maximization changed work area, left Dock visible or did not preserve menu'}
         for($k=0;$k -lt $others.Count;$k++) {
-            if ($others[$k].GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost -ne $unaffected[$k]) {throw 'Maximization changed a different display'}
+            if ((Test-Topmost $others[$k]) -ne $unaffected[$k]) {throw 'Maximization changed a different display'}
         }
         'Maximized application hid Dock and kept menu visible'
         if ($original.Count -eq 2) {
@@ -254,7 +261,7 @@ try {
                 if (![TaskbarCheck]::PostMessage($sample.Current.NativeWindowHandle,0x804E,$secondMonitor,$step)) { throw 'Peer request failed' }
                 Start-Sleep -Milliseconds 620
                 $focus=[TaskbarCheck]::MonitorFromWindow([TaskbarCheck]::GetForegroundWindow(),0)
-                $hidden=@($docks | Where-Object { !$_.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost })
+                $hidden=@($docks | Where-Object { !(Test-Topmost $_) })
                 "Peer step=$step focus=$focus hidden=$($hidden.Count)"
                 if ($step -eq 4 -and $hidden.Count -ne 1) {
                     foreach ($dockElement in $docks) {
@@ -264,14 +271,14 @@ try {
                     $settle=[Diagnostics.Stopwatch]::StartNew()
                     do {
                         Start-Sleep -Milliseconds 40
-                        $hidden=@($docks | Where-Object { !$_.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost })
+                        $hidden=@($docks | Where-Object { !(Test-Topmost $_) })
                     } while ($hidden.Count -ne 1 -and $settle.ElapsedMilliseconds -lt 1100)
                     "Additional restore delay=$($settle.ElapsedMilliseconds)ms hidden=$($hidden.Count)"
                 }
                 if ($step -le 3) {
                     if ($focus -ne $(if($step -eq 2){$mon}else{$secondMonitor})) { throw 'Peer focus did not switch' }
                     if ($hidden.Count -ne 2) {throw 'Switching displays revealed a covered Dock'}
-                    if (@($menus|Where-Object {!$_.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Current.IsTopmost}).Count) {throw 'Lost maximized menu'}
+                    if (@($menus|Where-Object {!(Test-Topmost $_)}).Count) {throw 'Lost maximized menu'}
                 }
                 if ($step -eq 4 -and ($hidden.Count -ne 1 -or [TaskbarCheck]::MonitorFromWindow($hidden[0].Current.NativeWindowHandle,0) -ne $mon)) {throw 'Restoring peer disturbed wrong display'}
             }
@@ -322,6 +329,8 @@ try {
             for($i=0;$i -lt 50 -and (Get-Status $original) -ne $baseline;$i++) {Start-Sleep -Milliseconds 80}
             if ((Get-Status $original) -ne $baseline -or $proc.HasExited) {throw 'Parent failed to restore work areas or native bars'}
             "PASS parent fallback restored both work areas and taskbars"
+            if (@($root.FindAll('Children',$filter) | Where-Object { $_.Current.Name -like 'iDock *' }).Count) {throw 'Menu still covers windows after guard failure'}
+            'PASS no unreserved menu after guard failure'
         }
         if ($Mode -eq 'Hotkey') {
             if (![TaskbarCheck]::PostMessage($primary.Current.NativeWindowHandle,0x312,0x1D0C,0)) { throw 'Post failed' }

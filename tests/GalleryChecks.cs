@@ -169,7 +169,7 @@ internal static class GalleryChecks
         var newTarget=target with { Argument="--gallery-fixture",WorkingDirectory=directory };
         var native=new NativeWindows();
         var known=native.Find(target).Select(w=>w.Handle).ToHashSet();
-        if (newTarget.Launch(monitors[1])!=null) throw new Exception("New launch failed");
+        if (newTarget.LaunchAsync(monitors[1]).GetAwaiter().GetResult()!=null) throw new Exception("New launch failed");
         WindowRef? launched=null;
         try
         {

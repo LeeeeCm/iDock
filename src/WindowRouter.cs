@@ -25,7 +25,10 @@ internal sealed class WindowRouter(IWindows windows)
             {
                 if (pending.GetValueOrDefault(target) > Environment.TickCount64)
                     return new(ActionKind.Pending);
-                string? error = target.Launch(screen);
+                pending[target] = long.MaxValue;
+                string? error;
+                try { error = await target.LaunchAsync(screen); }
+                finally { pending.Remove(target); }
                 if (error != null) return new(ActionKind.Error, error);
                 pending[target] = Environment.TickCount64 + 5000;
                 return new(ActionKind.Started);

@@ -43,6 +43,7 @@ internal sealed partial class DesktopHost : IDisposable
     internal Func<SessionAction,Task<bool>> SessionCommand { get; }
     private WindowTarget? windowTarget;
     private bool preparing;
+    private bool reservationFailed;
     private bool disposed, scanning, dirty;
     private string? warning;
     private const int Rescue = 0x1D0C;
@@ -219,8 +220,8 @@ internal sealed partial class DesktopHost : IDisposable
     {
         var displays = Display.All();
         if (displays.Length == 0 || disposed || screens.Count == 0) return;
-        if (screens[0].Monitor.Handle != displays[0].Handle || Replacing &&
-            (screens.Count != displays.Length || !screens.Select(x => x.Monitor.Handle).SequenceEqual(displays.Select(d => d.Handle))))
+        if (Replacing && (screens.Count != displays.Length ||
+            !screens.Select(x=>x.Monitor.Device).ToHashSet().SetEquals(displays.Select(d=>d.Device))))
         {
             StopReplacement("显示器已变化，已恢复系统任务栏。");
         }
@@ -256,6 +257,10 @@ internal sealed partial class DesktopHost : IDisposable
     private void CheckCoverage()
     {
         if (disposed) return;
+        // Some shells reset work areas without broadcasting WM_SETTINGCHANGE.
+        // Check on coalesced foreground/resize events, never release on focus.
+        if (guard!=null && Preferences.TopBar && screens.Any(s=>s.Monitor.MissingMenuInset()) &&
+            !guard.Pulse()) StopReplacement("任务栏守护进程已停止，已暂停顶部菜单栏并恢复 Windows 任务栏。");
         var front = NativeWindows.Front();
         if (front.Own) return;
         if (front.Handle!=0) history.Touch(front.Handle);
@@ -331,6 +336,12 @@ internal sealed partial class DesktopHost : IDisposable
     private bool AcquireGuard()
     {
         var next = new TaskbarGuard();
+        var dispatcher=screens[0].Dock.Dispatcher;
+        next.Exited+=()=>dispatcher.BeginInvoke(() =>
+        {
+            if (!disposed && guard==next)
+                StopReplacement("任务栏守护进程已停止，已暂停顶部菜单栏并恢复 Windows 任务栏。");
+        });
         if (!next.Start(Preferences.TopBar)) { next.Dispose(); return false; }
         guard = next;
         return true;
@@ -350,6 +361,7 @@ internal sealed partial class DesktopHost : IDisposable
         }
         hotKey = hwnd;
         // The guardian reserves only the menu strip after takeover succeeds.
+        reservationFailed=false;
         preparing = true;
         for (int i = 0; i < displays.Length; i++)
         {
@@ -413,6 +425,7 @@ internal sealed partial class DesktopHost : IDisposable
         Notifications=null;
         preparing = false;
         warning = reason;
+        reservationFailed=reason!=null;
         if (hotKey != 0) UnregisterHotKey(hotKey, Rescue);
         hotKey = 0;
         guard?.Dispose();
@@ -468,7 +481,7 @@ internal sealed partial class DesktopHost : IDisposable
         internal bool SuppressOverlays => Fullscreen && !host.Preferences.AllowInFullscreen;
         private bool HideDock => Covered || host.Preferences.AutoHideDock;
         private bool HideMenu => bar != null && (Covered && !Fullscreen
-            ? host.Preferences.HideMenuOnMaximize
+            ? host.Preferences.HideMenuOnMaximize || (!Replacing && !host.Preview)
             : SuppressOverlays || EdgeBehavior.HideMenu(host.Preferences.MenuHide, Fullscreen));
         internal bool WatchEdges => !SuppressOverlays && (HideDock || HideMenu);
         internal MenuBar? TopBar => bar;
@@ -559,7 +572,7 @@ internal sealed partial class DesktopHost : IDisposable
             Fullscreen = EdgeBehavior.Covers(lastExternal, Monitor);
             bool entering=host.guard!=null && bar==null && host.Preferences.TopBar;
             bool reversing=entering && retiring!=null;
-            if (host.Preferences.TopBar)
+            if (host.Preferences.TopBar && !host.reservationFailed)
             {
                 if (reversing)
                 {

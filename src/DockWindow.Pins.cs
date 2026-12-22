@@ -281,10 +281,10 @@ public partial class DockWindow
             recentItems.GetValueOrDefault(id)?.Target.FileName;
     }
 
-    internal void ShowLocation(string path)
+    internal async void ShowLocation(string path)
     {
         if (!Path.IsPathFullyQualified(path) || (!File.Exists(path) && !Directory.Exists(path))) { Report(false); return; }
-        Report(new LaunchTarget(LaunchTarget.Files.FileName, "/select,\"" + path + "\"").Launch() == null);
+        Report(await new LaunchTarget(LaunchTarget.Files.FileName, "/select,\"" + path + "\"").LaunchAsync() == null);
     }
 
     private void PinMenu(object sender, MouseButtonEventArgs e)
@@ -335,7 +335,7 @@ public partial class DockWindow
                 MenuAction(menu,"打开启动器",()=>OpenPin(anchor,pin));
             else if (group.Launcher==null && app.LauncherPath==null && app.CanPin &&
                 app.AppId==null && LauncherLinks.LocalExecutable(app.Id) && pin?.Imported==null)
-                MenuAction(menu,"新开窗口",()=>Report(app.Target.Launch(Screen)==null))
+                MenuAction(menu,"新开窗口",async ()=>Report(await app.Target.LaunchAsync(Screen)==null))
                     .ToolTip="请求应用打开新窗口，单实例应用可能复用已有窗口";
             var selected = NativeWindows.Preferred(app.Windows,Screen?.Handle??0,desktop.Foreground);
             if (NativeWindows.Minimized(selected))

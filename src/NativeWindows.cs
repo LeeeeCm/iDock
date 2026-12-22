@@ -134,15 +134,23 @@ internal sealed partial class NativeWindows : IWindows
         if (!restoring && focus!=0 && origin==focus && !IsIconic(focus)) return Task.FromResult(ActionKind.Active);
         // Make the first request in the user's input turn. Do not wait for
         // a remote window to finish restoring on the dispatcher.
-        if (restoring && !ShowWindowAsync(handle,9) && Marshal.GetLastWin32Error()==5 && IsIconic(handle))
-            return Task.FromResult(ActionKind.RestoreDenied);
+        bool restoreDenied=restoring && !ShowWindowAsync(handle,9) && Marshal.GetLastWin32Error()==5;
+        if (restoreDenied)
+        {
+            // Windows can allow a window's own Restore command across integrity
+            // levels even when it denies changing the show state directly.
+            if (!SameWindow(selected,Inspect(target,handle))) return Task.FromResult(ActionKind.Stale);
+            const uint WM_SYSCOMMAND=0x0112;
+            const int SC_RESTORE=0xF120;
+            if (IsIconic(handle)) PostMessage(handle,WM_SYSCOMMAND,SC_RESTORE,0);
+        }
         if (focus!=0 && focus!=handle && IsIconic(focus)) ShowWindowAsync(focus,9);
         Timing.Mark("focus-request",handle);
         if (focus!=0) SetForegroundWindow(focus);
-        return Task.Run(()=>FinishActivation(target,selected,origin));
+        return Task.Run(()=>FinishActivation(target,selected,origin,restoreDenied));
     }
 
-    private static async Task<ActionKind> FinishActivation(LaunchTarget target,WindowRef selected,nint origin)
+    private static async Task<ActionKind> FinishActivation(LaunchTarget target,WindowRef selected,nint origin,bool restoreDenied)
     {
         nint handle=selected.Handle;
         bool Valid()=>SameWindow(selected,Inspect(target,handle));
@@ -165,6 +173,7 @@ internal sealed partial class NativeWindows : IWindows
             }
             await Task.Delay(10).ConfigureAwait(false);
         }
-        return Valid() ? ActionKind.Denied : ActionKind.Stale;
+        if (!Valid()) return ActionKind.Stale;
+        return restoreDenied && IsIconic(handle) ? ActionKind.RestoreDenied : ActionKind.Denied;
     }
 }

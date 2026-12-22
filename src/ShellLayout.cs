@@ -1,3 +1,5 @@
+using System.Windows.Interop;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Runtime.InteropServices;
 
@@ -112,13 +114,8 @@ internal sealed class MenuReservations : IDisposable
     [DllImport("user32",EntryPoint="SystemParametersInfoW",SetLastError=true)]
     private static extern bool SetWorkArea(uint code,uint param,ref PixelRect area,uint flags);
 
-    private readonly record struct Claim(PixelRect Bounds,int Before,int Applied);
-    private readonly Dictionary<nint,Claim> active=[];
-
-    internal static PixelRect Reserve(Display screen) => screen.Work with
-    {
-        Top=Math.Max(screen.Work.Top,screen.Bounds.Top+AppBars.MenuHeight(screen))
-    };
+    internal readonly record struct Claim(int Before,int Applied);
+    private readonly Dictionary<string,Claim> active=[];
 
     private static bool Set(Display screen,PixelRect work)
     {
@@ -147,41 +144,99 @@ internal sealed class MenuReservations : IDisposable
         }
     }
 
-    internal bool Update(bool enabled)
+    // Insets are monitor-relative. Resizing or moving a display must not
+    // discard ownership of an unchanged strip. A foreign top always wins
+    // on release, and the other three edges come from the live work area.
+    internal static (int Top,Claim? Next) Plan(Display screen,Claim? previous,bool enabled)
     {
-        if (!enabled && active.Count==0) return false;
-        var screens=Display.All();
-        bool changed=false;
-        foreach (var screen in screens)
+        int current=screen.Work.Top-screen.Bounds.Top;
+        int before=previous is { } claim && current==claim.Applied ? claim.Before : current;
+        int target=enabled ? Math.Max(before,AppBars.MenuHeight(screen)) : before;
+        return (screen.Bounds.Top+target,target>before ? new Claim(before,target) : null);
+    }
+
+    private bool enabled,updating,disposed;
+    private readonly Func<bool> trayShown;
+    private readonly DispatcherTimer settle=new() { Interval=TimeSpan.FromMilliseconds(80) };
+    private long? deferredSince;
+    private readonly HwndSource listener=new(new HwndSourceParameters("iDock work area")
+    {
+        WindowStyle=unchecked((int)0x80000000),ExtendedWindowStyle=0x08000080,Width=1,Height=1
+    });
+
+    internal MenuReservations(Func<bool> trayShown)
+    {
+        this.trayShown=trayShown;
+        listener.AddHook(Receive);
+        settle.Tick+=(_,_) =>
         {
-            var work=screen.Work;
-            if (active.TryGetValue(screen.Handle,out var claim))
-            {
-                if (claim.Bounds==screen.Bounds && work.Top==claim.Applied)
-                {
-                    int top=enabled ? Math.Max(claim.Before,screen.Bounds.Top+AppBars.MenuHeight(screen)) : claim.Before;
-                    if (top!=work.Top)
-                    {
-                        if (!Set(screen,work with { Top=top })) continue;
-                        changed=true;
-                    }
-                    if (enabled) active[screen.Handle]=claim with { Applied=top };
-                    else active.Remove(screen.Handle);
-                    continue;
-                }
-                // The display was replaced or another component moved the top.
-                active.Remove(screen.Handle);
-            }
-            if (!enabled) continue;
-            var desired=Reserve(screen);
-            if (desired!=work && Set(screen,desired))
-            {
-                active[screen.Handle]=new(screen.Bounds,work.Top,desired.Top);
-                changed=true;
-            }
+            settle.Stop();
+            if (enabled && !disposed) Update(true);
+        };
+    }
+
+    internal void CheckAfterTrayChange()
+    {
+        if (!enabled || disposed) return;
+        settle.Stop();
+        settle.Start();
+    }
+
+    // A top-level, hidden guard window receives broadcasts even if the UI
+    // is busy. Repair immediately unless Explorer is still moving the trays.
+    private nint Receive(nint hwnd,int message,nint w,nint l,ref bool handled)
+    {
+        if (enabled && !updating && !disposed &&
+            (message is 0x007e or 0x02e0 || message==0x001a && (w==0 || w==0x2f) ||
+             message==0x0218 && w is 6 or 7 or 18)) Update(true);
+        return 0;
+    }
+
+    internal bool Update(bool reserve)
+    {
+        if (disposed || updating) return true;
+        enabled=reserve;
+        if (!enabled)
+        {
+            settle.Stop();
+            deferredSince=null;
         }
-        if (changed) RefreshDesktop();
-        return changed;
+        if (!enabled && active.Count==0) return true;
+        updating=true;
+        try
+        {
+            var screens=Display.All();
+            if (screens.Length==0) return false;
+            bool changed=false,ok=true,deferred=false;
+            long now=Environment.TickCount64;
+            // Even a constant stream of events must allow a bounded retry.
+            bool canDefer=deferredSince==null || now-deferredSince.Value<4000;
+            foreach (var screen in screens)
+            {
+                bool owned=active.TryGetValue(screen.Device,out var claim);
+                var (top,next)=Plan(screen,owned ? claim : null,enabled);
+                if (top!=screen.Work.Top)
+                {
+                    // Writing SPI_SETWORKAREA inside an Explorer show animation
+                    // can restart it on both displays. Only defer reassertions,
+                    // never the user's enable/disable or DPI changes.
+                    if (canDefer && owned && enabled && next?.Applied==claim.Applied && (settle.IsEnabled || trayShown()))
+                    {
+                        deferred=true;
+                        if (!settle.IsEnabled) settle.Start();
+                        continue;
+                    }
+                    if (!Set(screen,screen.Work with { Top=top })) { ok=false; continue; }
+                    changed=true;
+                }
+                if (next is { } entry) active[screen.Device]=entry;
+                else active.Remove(screen.Device);
+            }
+            deferredSince=deferred ? deferredSince??now : null;
+            if (changed) RefreshDesktop();
+            return ok;
+        }
+        finally { updating=false; }
     }
 
     internal static void RestoreAfterGuardFailure(Display[] baseline)
@@ -189,14 +244,21 @@ internal sealed class MenuReservations : IDisposable
         bool changed=false;
         foreach(var screen in Display.All())
         {
-            var previous=baseline.FirstOrDefault(d=>d.Handle==screen.Handle && d.Bounds==screen.Bounds);
-            if (previous==null || screen.Work.Top!=Reserve(previous).Top || screen.Work.Top<=previous.Work.Top) continue;
-            changed |= Set(screen,screen.Work with { Top=previous.Work.Top });
+            var previous=baseline.FirstOrDefault(d=>d.Device==screen.Device);
+            if (previous==null || screen.Work.Top-screen.Bounds.Top!=AppBars.MenuHeight(screen)) continue;
+            int top=screen.Bounds.Top+(previous.Work.Top-previous.Bounds.Top);
+            if (top<screen.Work.Top) changed |= Set(screen,screen.Work with { Top=top });
         }
         if (changed) RefreshDesktop();
     }
 
-    public void Dispose()=>Update(false);
+    public void Dispose()
+    {
+        if (disposed) return;
+        Update(false);
+        disposed=true;
+        listener.Dispose();
+    }
 }
 
 internal sealed partial class NativeWindows
@@ -204,9 +266,17 @@ internal sealed partial class NativeWindows
     [DllImport("dwmapi",EntryPoint="DwmGetWindowAttribute")]
     private static extern int Frame(nint hwnd,int attr,out PixelRect box,int bytes);
 
-    // SPI without a broadcast is respected on the next maximize. Also fit
-    // windows already maximized to the previous work area, retaining their
-    // invisible resize borders, activation, z-order and restore placement.
+    // Allow non-client shadows and DPI rounding. A maximized window can
+    // already have been moved by Windows when the shell operation returns.
+    internal static bool NeedsFit(Display screen,PixelRect work,PixelRect frame)
+    {
+        var old=screen.Work;
+        int tolerance=screen.Px(8);
+        return old.Top!=work.Top && Math.Abs(frame.Top-work.Top)>1 &&
+            Math.Abs(frame.Top-old.Top)<=tolerance && Math.Abs(frame.Bottom-old.Bottom)<=tolerance &&
+            Math.Abs(frame.Left-old.Left)<=tolerance && Math.Abs(frame.Right-old.Right)<=tolerance;
+    }
+
     internal static void FitMaximized(Display screen,PixelRect work)
     {
         EnumWindows((h,state)=>
@@ -215,9 +285,7 @@ internal sealed partial class NativeWindows
                 (GetStyle(h,-16)&0x00c00000)==0 || MonitorFromWindow(h,0)!=screen.Handle ||
                 DwmGetWindowAttribute(h,14,out int cloaked,4)!=0 || cloaked!=0 ||
                 Frame(h,9,out var frame,16)!=0 || !Display.GetWindowRect(h,out var box)) return true;
-            var old=screen.Work;
-            if (Math.Abs(frame.Top-old.Top)>1 || Math.Abs(frame.Bottom-old.Bottom)>1 ||
-                Math.Abs(frame.Left-old.Left)>1 || Math.Abs(frame.Right-old.Right)>1) return true;
+            if (!NeedsFit(screen,work,frame)) return true;
             int dy=work.Top-frame.Top;
             if (dy!=0 && IsZoomed(h) && box.Height>dy)
                 Display.SetWindowPos(h,0,box.Left,box.Top+dy,box.Width,box.Height-dy,0x4214);

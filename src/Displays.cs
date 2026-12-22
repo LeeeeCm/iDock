@@ -14,6 +14,16 @@ internal record struct PixelRect(int Left, int Top, int Right, int Bottom)
 
 internal record Display(nint Handle, PixelRect Bounds, PixelRect Work, bool Primary, double Scale)
 {
+    // HMONITOR can change during a mode switch even on the same display.
+    internal string Device { get; init; } = Handle.ToString();
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    private struct MonitorInfoEx
+    {
+        public MonitorInfo Info;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Device;
+    }
+    [DllImport("user32",EntryPoint="GetMonitorInfoW")]
+    private static extern bool GetMonitorInfoEx(nint monitor,ref MonitorInfoEx info);
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public PixelRect Bounds, Work; public int Flags; }
     private delegate bool MonitorCallback(nint monitor, nint dc, nint rect, nint data);
@@ -69,15 +79,23 @@ internal record Display(nint Handle, PixelRect Bounds, PixelRect Work, bool Prim
         var list = new List<Display>();
         EnumDisplayMonitors(0, 0, (monitor, _, _, _) =>
         {
-            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-            if (GetMonitorInfo(monitor, ref info))
+            var details = new MonitorInfoEx { Info=new() { Size=Marshal.SizeOf<MonitorInfoEx>() } };
+            if (GetMonitorInfoEx(monitor, ref details))
             {
+                var info=details.Info;
                 double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi >= 96 ? dpi / 96d : 1;
-                list.Add(new(monitor, info.Bounds, info.Work, (info.Flags & 1) != 0, scale));
+                list.Add(new Display(monitor, info.Bounds, info.Work, (info.Flags & 1) != 0, scale) { Device=details.Device });
             }
             return true;
         }, 0);
         return list.OrderByDescending(d => d.Primary).ThenBy(d => d.Handle).ToArray();
+    }
+
+    internal bool MissingMenuInset()
+    {
+        var info=new MonitorInfo { Size=Marshal.SizeOf<MonitorInfo>() };
+        return GetMonitorInfo(Handle,ref info) && info.Bounds==Bounds &&
+            info.Work.Top-info.Bounds.Top<AppBars.MenuHeight(this);
     }
 
     public int Px(double dip) => (int)Math.Round(dip * Scale);

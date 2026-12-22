@@ -116,6 +116,7 @@ internal sealed class TaskbarGuard : IDisposable
     private Display[] baseline=[];
     private bool reserveMenu;
     private bool stopping;
+    internal event Action? Exited;
     public Tray[] Bars { get; private set; } = [];
     private static string Key(Tray[] list) => string.Join(",", list.Select(x => $"{x.Process}/{x.Handle}/{x.Primary}"));
 
@@ -136,6 +137,8 @@ internal sealed class TaskbarGuard : IDisposable
                 ArgumentList = { "--taskbar-guard", Environment.ProcessId.ToString() }
             });
             if (guard == null) return false;
+            guard.Exited+=(_,_)=>Exited?.Invoke();
+            guard.EnableRaisingEvents=true;
             fallbackOpacity=new TaskbarOpacity(windows,Bars);
             fallback = new(windows, Bars);
             guard.StandardInput.WriteLine(Key(Bars)+(topBar ? "|menu" : "|dock"));
@@ -220,7 +223,7 @@ internal sealed class TaskbarGuard : IDisposable
             if (parent.HasExited || snapshot.Count(t=>t.Primary)!=1 || (init!=key+"|menu" && init!=key+"|dock")) return 3;
             var lease = new TaskbarLease(windows, snapshot);
             var mode=new NativeTaskbarMode(snapshot.Single(t=>t.Primary));
-            using var reservations=new MenuReservations();
+            using var reservations=new MenuReservations(()=>snapshot.Any(windows.Shown));
             using var opacity=new TaskbarOpacity(windows,snapshot);
             try
             {
@@ -247,24 +250,27 @@ internal sealed class TaskbarGuard : IDisposable
                         {
                             if (!TaskbarOpacity.Transparent(bar)) opacity.Maintain();
                             windows.HideAgain(bar);
+                            reservations.CheckAfterTrayChange();
                         }
                 }, snapshot[0].Process);
-                void ApplyWorkArea(bool enabled)
+                bool ApplyWorkArea(bool enabled)
                 {
-                    bool changed=reservations.Update(enabled);
+                    bool ok=reservations.Update(enabled);
                     opacity.Maintain();
-                    if (!changed) return;
-                    // Explorer can show its auto-hide strip while processing
-                    // the desktop notification, before WinEvents are dispatched.
                     foreach (var bar in snapshot) windows.HideAgain(bar);
+                    return ok;
                 }
-                ApplyWorkArea(menu);
+                if (!ApplyWorkArea(menu)) return 8;
                 Console.WriteLine("ready");
                 Console.Out.Flush();
                 while (!parent.HasExited && await Read() is string line && (line=="live-menu" || line=="live-dock"))
                 {
-                    if (!await Hide()) return 6;
-                    ApplyWorkArea(line=="live-menu");
+                    // A transient show flag while alpha is zero must not tear
+                    // down every display's reservation. Retry on the next pulse.
+                    if (snapshot.Any(t=>!windows.Exists(t))) return 6;
+                    if (!ApplyWorkArea(line=="live-menu")) return 8;
+                    if (snapshot.Any(t=>windows.Shown(t) && !TaskbarOpacity.Transparent(t)) &&
+                        !await Hide()) return 6;
                 }
             }
             finally

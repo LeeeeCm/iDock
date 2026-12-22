@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Windows;
@@ -70,8 +72,40 @@ internal static class LauncherChecks
         dock.Close();
     }
 
+    private static async Task LaunchPermissions()
+    {
+        var target=new LaunchTarget(Environment.ProcessPath!, "--profile \"测试 1\"", Environment.SystemDirectory);
+        int calls=0;
+        var error=await target.LaunchAsync(null,info=>
+        {
+            calls++;
+            if (calls==1 && !info.UseShellExecute) throw new Win32Exception(740);
+            Check(info.UseShellExecute && info.Verb=="" && info.FileName==target.FileName &&
+                info.Arguments==target.Argument && info.WorkingDirectory==target.WorkingDirectory,
+                "740 delegates the original executable and arguments to Windows");
+            return null;
+        });
+        Check(calls==2 && error==null,"Shell success without a process handle");
+
+        calls=0;
+        error=await (target with { WorkingDirectory=null }).LaunchAsync(null,info=>
+        {
+            calls++;
+            if (!info.UseShellExecute) throw new Win32Exception(740);
+            Check(info.WorkingDirectory==Path.GetDirectoryName(target.FileName),"default launcher directory");
+            throw new Win32Exception(1223);
+        });
+        Check(calls==2 && error=="已取消启动","cancelled consent is not retried");
+
+        calls=0;
+        error=await target.LaunchAsync(null,_=>{ calls++; throw new Win32Exception(5); });
+        Check(calls==1 && error!=null && error.Contains("（5）") &&
+            !error.Contains(target.Argument!),"access denied does not request elevation or display arguments");
+    }
+
     internal static void Run()
     {
+        LaunchPermissions().GetAwaiter().GetResult();
         Ancestry();
         _=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
