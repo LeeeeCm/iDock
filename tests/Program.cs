@@ -73,6 +73,13 @@ class Checks
     }
     static void Run(string[] args)
     {
+        if (args is ["--dock-live"]) { DockLiveChecks.Run(); return; }
+        if (args is [var document] && Path.IsPathFullyQualified(document) &&
+            Path.GetFileName(document).StartsWith("iDock fixture ",StringComparison.Ordinal))
+        {
+            DockLiveChecks.Document(document);
+            return;
+        }
         if (args is ["--taskbar-guard",var parent])
         {
             var guardApp=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
@@ -80,6 +87,7 @@ class Checks
             Environment.ExitCode=guardApp.Run();
             return;
         }
+        if (args is ["--dock-offline"]) { DockOfflineChecks.Run(); return; }
         if (args is ["--login-startup"]) { LoginStartupChecks.Run(); return; }
         if (args is ["--update-signature"]) { UpdateChecks.Run(); return; }
         if (args is ["--verify-update",var version,var notes,var file])
@@ -93,6 +101,7 @@ class Checks
         if (args is ["--tray-late"]) { TrayInteractionChecks.Run(true,true); return; }
         if (args is ["--tray-owner-late"]) { TrayInteractionChecks.Owner(true); return; }
         if (args is ["--tray-audit"]) { TrayInteractionChecks.Audit(); return; }
+        if (args is ["--workarea-burst"]) { ShellLayoutChecks.Run(burst:true); return; }
         if (args is ["--workarea"]) { ShellLayoutChecks.Run(); return; }
         if (args is ["--workarea-stability"]) { ShellLayoutChecks.Run(stability:true); return; }
         if (args is ["--workarea-stress"]) { ShellLayoutChecks.Run(true); return; }
@@ -164,6 +173,33 @@ class Checks
             Check(WindowsPins.Merge([new("Files")],pins.Select(p=>p.Id).ToArray(),pins).Length==1,"local unpin survives restart");
             Check(!WindowsPins.Entries([0,12,0,0,0,1,0]).Any(),"malformed pins rejected");
             Check(pins.All(p=>p.Icon?.IsFrozen == true),"icons decoded on worker");
+            return;
+        }
+        if (args is ["--paint-pin"]) { MotionChecks.PaintPin(); return; }
+        if (args is ["--desktop-panel"]) { MotionChecks.DesktopPanel(); return; }
+        if (args is ["--calendar-window"]) { MotionChecks.CalendarWindow(); return; }
+        if (args is ["--calendar"])
+        {
+            void Date(int y,int m,int d,string expected,string shift="")
+            {
+                var item=ChineseDates.For(new DateTime(y,m,d));
+                Check(item.Summary.Contains(expected) && item.Shift==shift,$"{y}-{m}-{d} {item.Summary}");
+            }
+            Date(2026,2,16,"除夕","休");
+            Date(2026,2,17,"丙午马年 正月初一 · 春节","休");
+            Date(2026,2,28,"调休上班","班");
+            Date(2026,4,5,"清明节","休");
+            Date(2026,9,25,"中秋节","休");
+            Date(2026,12,22,"冬至");
+            Date(2027,2,6,"春节","休");
+            Date(2027,2,14,"情人节","班");
+            Date(2025,7,25,"闰六月初一");
+            Date(2020,10,1,"中秋节 · 国庆节");
+            Date(2026,5,10,"母亲节");
+            Date(2026,6,21,"夏至 · 父亲节","休");
+            Date(1,1,1,"元旦");
+            Date(9999,12,31,"");
+            Console.WriteLine(ChineseDates.For(DateTime.Today).Summary);
             return;
         }
         if (args is ["--sliders"]) { MotionChecks.Run(); return; }

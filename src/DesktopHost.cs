@@ -377,6 +377,7 @@ internal sealed partial class DesktopHost : IDisposable
             return;
         }
         Notifications=new TrayService(guard!.Bars.Single(t=>t.Primary),taskbarCreated);
+        Notifications.Changed+=RequestScan;
         windowTarget = new WindowTarget(screens[0].Dock,hwnd =>
         {
             if (disposed || WindowTarget.GetWindowThreadProcessId(hwnd,out int pid)==0 || pid==Environment.ProcessId) return null;
@@ -421,6 +422,7 @@ internal sealed partial class DesktopHost : IDisposable
         startKey=null;
         windowTarget?.Dispose();
         windowTarget=null;
+        if (Notifications!=null) Notifications.Changed-=RequestScan;
         Notifications?.Dispose();
         Notifications=null;
         preparing = false;

@@ -60,6 +60,12 @@ internal record Display(nint Handle, PixelRect Bounds, PixelRect Work, bool Prim
         };
     }
 
+    internal static void IgnorePointer(Window window)
+    {
+        var handle=new WindowInteropHelper(window).Handle;
+        SetStyle(handle,-20,GetStyle(handle,-20)|0x08000020); // NOACTIVATE | TRANSPARENT
+    }
+
     internal static void RaiseOverlay(nint handle)
     {
         // Do not reorder WPF's hidden owner or sibling displays. On a restore

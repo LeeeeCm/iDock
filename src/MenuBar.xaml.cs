@@ -185,7 +185,7 @@ public partial class MenuBar : Window
             menu.Items.Add(new Separator());
             if (app.CanPin)
                 Item(menu, "在资源管理器中显示", () => dock.ShowLocation(app.Target.FileName));
-            Item(menu, "最小化", () => dock.Report(NativeWindows.ChangeWindow(app.Target, window, false)));
+            Item(menu, "最小化", () => dock.MinimizeWindow(app.Target,window));
             Item(menu, "关闭窗口", () => dock.Report(NativeWindows.ChangeWindow(app.Target, window, true)));
         }
         else Item(menu, "打开桌面菜单", () => dock.SetPicker(true));
@@ -261,7 +261,11 @@ public partial class MenuBar : Window
     private void QuickSettings(object sender, RoutedEventArgs e) => Present(Network, PanelPage.Network);
     private void Mixer(object sender, RoutedEventArgs e) => Present(Volume, PanelPage.Volume);
     private void Notifications(object sender, RoutedEventArgs e) => Present(Clock, PanelPage.Calendar);
-    private void DesktopMenu(object sender, RoutedEventArgs e) => Present(Desktop, PanelPage.Desktop);
+    private void DesktopMenu(object sender, RoutedEventArgs e)
+    {
+        Panel?.ExitPanel();
+        dock.SetPicker(true);
+    }
     private void FindApp(object sender, RoutedEventArgs e) => Present(Search, PanelPage.Search);
     private void Controls(object sender, RoutedEventArgs e) => Present(Center, PanelPage.Center);
 }

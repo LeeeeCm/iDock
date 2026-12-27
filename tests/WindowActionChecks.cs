@@ -77,6 +77,8 @@ internal static class WindowActionChecks
                 {
                     input.Show();
                     var pad=new WindowInteropHelper(input).Handle;
+                    if (NativeWindows.ForegroundHandle!=pad)
+                        System.Windows.Automation.AutomationElement.FromHandle(pad).SetFocus();
                     Wait(()=>NativeWindows.ForegroundHandle==pad,"test input window focus");
                     host.Activate();
                     input.Hide();

@@ -8,7 +8,7 @@ internal enum Finish { Liquid, Frost, Black, Clear }
 internal enum PanelTone { System, Mist, Graphite }
 internal enum MenuHiding { FullScreen, Always, Desktop, Never }
 internal sealed record SavedPin(string Id, string? Path = null, bool Folder = false,
-    string? LinkedApp = null, bool Separate = false);
+    string? LinkedApp = null, bool Separate = false, string? PackageId = null);
 
 internal sealed record DesktopPreferences
 {

@@ -92,7 +92,7 @@
   <Setter Property="Template">
    <Setter.Value>
     <ControlTemplate TargetType="Button">
-     <Border x:Name="Hit" CornerRadius="12" BorderThickness="1" Padding="{TemplateBinding Padding}" Background="Transparent">
+     <Border x:Name="Hit" CornerRadius="12" BorderThickness="1" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" LayoutTransform="{DynamicResource IconOrientation}"/>
      </Border>
      <ControlTemplate.Triggers>

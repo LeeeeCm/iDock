@@ -12,7 +12,7 @@ public partial class DockWindow
     private double visibleRoundness, visibleGap;
     private long lastAdjustment;
     private double fromSize, fromGap, fromRoundness, fromRefraction;
-    internal bool DraggingSlider => SizeSlider.Scrubbing || LensSlider.Scrubbing ||
+    internal bool DraggingSlider => grip!=null || SizeSlider.Scrubbing || LensSlider.Scrubbing ||
         GapSlider.Scrubbing || RoundSlider.Scrubbing || ZoomSlider.Scrubbing || SpeedSlider.Scrubbing;
 
     // Opening the panel only needs its natural size. Reserve the maximum
@@ -46,7 +46,7 @@ public partial class DockWindow
         }
         double length = (allItems.Count + 2 + (preferences.Search ? 1 : 0) +
             (preferences.TaskView ? 1 : 0) + (preferences.RecycleBin ? 1 : 0)) * 124 + 240;
-        double depth = settingsWindow!=null ? 200 : edge.IsSide() ? 595 : 810;
+        double depth = settingsWindow!=null ? 200 : edge.IsSide() ? Settings.Width + 223 : 810;
         Stage.Width = Math.Min(MaxWidth,edge.IsSide() ? depth : length);
         Stage.Height = Math.Min(MaxHeight,edge.IsSide() ? length : depth);
     }

@@ -392,7 +392,7 @@ public partial class DockControl : UserControl
         e.Handled = true;
     }
 
-    private void HideExternalInsertion()
+    public void HideExternalInsertion()
     {
         if (!itemDragging) InsertionIndicator.Visibility = Visibility.Collapsed;
     }

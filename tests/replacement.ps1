@@ -343,6 +343,7 @@ try {
             'Rescue message restored visibility'
         }
         Invoke-Control $primary ControlCenter
+        Invoke-Control $primary DockSettings
         Invoke-Control $primary Quit
     }
     if (!$proc.WaitForExit(5000)) { throw 'Dock exit timeout' }

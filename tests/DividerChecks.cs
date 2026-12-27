@@ -81,7 +81,7 @@ internal static class DividerChecks
             {
                 window.Apply(state with { Edge=edge });
                 Pump(170);
-                if (window.Divider.Width!=1 || window.Divider.Opacity>=.5 || !window.RecentRule.IsVisible ||
+                if (window.Divider.Width!=2 || window.Divider.Opacity<.6 || !window.RecentRule.IsVisible ||
                     !window.BinRule.IsVisible || window.BinRule.IsHitTestVisible || window.RecentRule.Focusable)
                     throw new Exception("Missing or interactive section rule");
                 var files=(FrameworkElement)list.ItemContainerGenerator.ContainerFromIndex(0);
@@ -92,7 +92,7 @@ internal static class DividerChecks
                 {
                     var r=Bounds(rule);
                     var target=(Bounds(left).Right+Bounds(right).Left)/2;
-                    if(Math.Abs(X(r)-target)>1.1 || Math.Abs(r.Width-1)>.01)
+                    if(Math.Abs(X(r)-target)>1.1 || Math.Abs(r.Width-2)>.01)
                         throw new Exception($"{edge} {rule.Name} gap={target} centre={X(r)} width={r.Width} visible={rule.IsVisible}");
                 }
                 CheckRule(first,second,window.RecentRule);

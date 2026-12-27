@@ -67,16 +67,19 @@ public partial class DockWindow : Window
         StopLoading();
         desktopTab = desktop;
         Settings.Visibility = Visibility.Collapsed;
+        if (show && !switching && Screen!=null) ShowDesktopPanel(Screen);
         if (show) Picker.Visibility = Visibility.Visible;
         SearchBox.Clear();
         if (show)
         {
             ShowPanelRequested?.Invoke();
-            if (!IsActive) Activate();
+            if (desktopPanel!=null) desktopPanel.Activate();
+            else if (!IsActive) Activate();
             BeginLoad();
             if (switching) AnimatePage(desktop);
-            else Present(Picker, .5);
+            else if (desktopPanel==null) Present(Picker, .5);
         }
+        else if (desktopPanel!=null) CloseDesktopPanel();
         else { Dismiss(Picker); Launchpad.Focus(); }
         Timing.Mark(show ? "picker-open" : "picker-close");
     }
@@ -86,13 +89,18 @@ public partial class DockWindow : Window
         if (busy || closed || !IsEnabled) return;
         busy = true;
         Timing.Mark("input-click");
+        bool restoring=choice!=null && NativeWindows.Minimized(choice);
         Route route;
         try { route = await router.Open(target, choice,followDock ? Screen : null); }
         catch (Win32Exception ex) { route = new(ActionKind.Error, ex.Message); }
         finally { busy = false; }
         if (closed || !IsEnabled) return;
         Timing.Mark(route.Kind.ToString());
-        if (route.Kind==ActionKind.Active) WindowActivatedFromDock?.Invoke();
+        if (route.Kind==ActionKind.Active)
+        {
+            if (restoring && choice!=null) WindowFlight(choice,true);
+            WindowActivatedFromDock?.Invoke();
+        }
         if (route.Choices is { } entries)
         {
             Choose(button, target, entries);
@@ -137,13 +145,17 @@ public partial class DockWindow : Window
         menu = ThemedMenu(button, PopupSide);
         menu.Opened += (_, _) => Timing.Mark("choices-open");
         menu.Closed += (_, _) => Timing.Mark("choices-close");
+        var monitors=Display.All();
         foreach (var entry in entries)
         {
-            var item = new MenuItem { Header = new TextBlock { Text = $"{entry.Title}  ·  {entry.Pid}",
+            int index=Array.FindIndex(monitors,d=>d.Handle==entry.Monitor);
+            string location=monitors.Length<=1 || index<0 ? "" :
+                entry.Monitor==Screen?.Handle ? "本屏  ·  " : $"屏幕 {index+1}  ·  ";
+            var item = new MenuItem { Header = new TextBlock { Text = $"{location}{entry.Title}  ·  {entry.Pid}",
                 MaxWidth = 380, TextTrimming = TextTrimming.CharacterEllipsis } };
             AutomationProperties.SetAutomationId(item, $"Window-{entry.Pid}-{entry.Handle}");
             AutomationProperties.SetName(item, entry.Title);
-            item.Click += (_, _) => OpenFromMenu(button, target, entry);
+            item.Click += (_, _) => OpenFromMenu(button,target,entry,Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
             menu.Items.Add(item);
         }
         menu.IsOpen = true;
@@ -155,6 +167,12 @@ public partial class DockWindow : Window
         if (e.Key == Key.Escape)
         {
             e.Handled = true;
+            if (grip is { } drag)
+            {
+                Change(preferences with {IconSize=drag.Initial});
+                SizeGrip.ReleaseMouseCapture();
+                return;
+            }
             if (Dock.CancelInteraction()) return;
             if (Picker.IsVisible) SetPicker(false);
             else if (Settings.IsVisible) HideSettings();

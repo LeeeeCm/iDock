@@ -10,9 +10,15 @@ internal record ProgramList(ProgramEntry[] Items, bool Incomplete = false);
 
 internal static class ProgramsCatalog
 {
-    public static Task<ProgramList> Load(CancellationToken token) => Task.Run(() =>
-        Scan([Environment.GetFolderPath(Environment.SpecialFolder.Programs, Environment.SpecialFolderOption.DoNotVerify),
-              Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolderOption.DoNotVerify)], token), token);
+    public static Task<ProgramList> Load(CancellationToken token) => Task.Run(async () =>
+    {
+        var packages=RegisteredApps.Catalog();
+        var links=Scan([Environment.GetFolderPath(Environment.SpecialFolder.Programs, Environment.SpecialFolderOption.DoNotVerify),
+              Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms, Environment.SpecialFolderOption.DoNotVerify)], token);
+        var registered=await packages.WaitAsync(token).ConfigureAwait(false);
+        return new ProgramList(links.Items.Concat(registered.Items)
+            .OrderBy(e=>e.Name,StringComparer.CurrentCultureIgnoreCase).ToArray(),links.Incomplete || registered.Incomplete);
+    }, token);
 
     private static bool Unavailable(Exception e) => e is IOException or UnauthorizedAccessException
         or COMException or ArgumentException or NotSupportedException or System.Security.SecurityException;
@@ -73,12 +79,15 @@ internal static class ProgramsCatalog
 
     internal static bool Current(ProgramEntry entry)
     {
+        if (RegisteredApps.IsEntry(entry.Path)) return entry.Target==new LaunchTarget(entry.Path);
         try { return Read(entry.Path) == entry.Target; }
         catch (Exception e) when (Unavailable(e)) { return false; }
     }
 
     // IPersistFile.Load in read-only mode. Do not call Resolve, Save or ShellExecute on a link.
-    internal static LaunchTarget? Read(string link)
+    internal static LaunchTarget? Read(string link) => ReadLink(link,false);
+    internal static string? RecentTarget(string link) => ReadLink(link,true)?.FileName;
+    private static LaunchTarget? ReadLink(string link,bool document)
     {
         if (!link.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) || !Local(link)) return null;
         var shell = (IShellLinkW)Activator.CreateInstance(Type.GetTypeFromCLSID(
@@ -89,6 +98,7 @@ internal static class ProgramsCatalog
             var buffer = new StringBuilder(32768);
             shell.GetPath(buffer, buffer.Capacity, 0, 4);
             var exe = Environment.ExpandEnvironmentVariables(buffer.ToString());
+            if (document) return DocumentActions.IsDocument(exe) && Local(exe) && File.Exists(exe) ? new(exe) : null;
             if (!exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
                 !Local(exe) || !File.Exists(exe)) return null;
             shell.GetArguments(buffer.Clear(), buffer.Capacity);

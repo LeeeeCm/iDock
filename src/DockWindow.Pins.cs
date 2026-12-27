@@ -11,10 +11,10 @@ namespace IDock;
 public partial class DockWindow
 {
     private sealed record Pin(DockItemState Item, LaunchTarget? App, string? Path = null, WindowsPin? Imported = null,
-        string? LinkedApp = null, bool Separate = false)
+        string? LinkedApp = null, bool Separate = false, string? PackageId = null)
     {
         public LaunchTarget? Target => App ?? (Path?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true ? new(Path) : null);
-        public bool Matches(RunningApp app) => Imported?.Matches(app) ??
+        public bool Matches(RunningApp app) => PackageId!=null ? PackageId.Equals(app.AppId,StringComparison.OrdinalIgnoreCase) : Imported?.Matches(app) ??
             string.Equals(Target?.FileName,app.Id,StringComparison.OrdinalIgnoreCase);
         public bool CanLink => Item.Kind!=DockItemKind.Stack && (Imported!=null ||
             Path!=null && (LauncherLinks.LocalExecutable(Path) || Path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)));
@@ -99,7 +99,7 @@ public partial class DockWindow
         foreach (var entry in saved)
         {
             int count=pins.Count;
-            if (entry.Path != null) AddPath(entry.Id, entry.Path, pins.Count, entry.Folder);
+            if (entry.Path != null) AddPath(entry.Id, entry.Path, pins.Count, entry.Folder,entry.PackageId);
             else if (host?.Imports.FirstOrDefault(pin=>pin.Id==entry.Id) is { } win)
                 pins.Add(new(new(entry.Id,win.Name,DockItemKind.Application,true,win.Icon),win.Target,Imported:win));
             else if (shortcuts.FirstOrDefault(s => s.Id == "Pick" + entry.Id) is { } row)
@@ -131,17 +131,40 @@ public partial class DockWindow
         Publish(null, true);
     }
 
-    private void AddPath(string id, string path, int at, bool stack)
+    private void AddPath(string id, string path, int at, bool stack,string? packageId=null)
     {
         string label = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         var item = new DockItemState(id, label.Length == 0 ? path : label, stack ? DockItemKind.Stack : DockItemKind.File, true);
-        pins.Insert(at, new(item, null, path));
+        string? family=RegisteredApps.Family(path);
+        if (family==null || !RegisteredApps.Valid(packageId) || !packageId!.StartsWith(family,StringComparison.OrdinalIgnoreCase))
+            packageId=null;
+        pins.Insert(at, new(item, null, path,PackageId:packageId));
         // Never resolve a user shortcut or open a network share on session startup.
         if (!stack && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) LoadIcon(id, path);
     }
 
     private async void LoadIcon(string id, string path)
     {
+        string? packageId=pins.FirstOrDefault(p=>p.Item.Id==id)?.PackageId;
+        if (RegisteredApps.Family(path) is string family)
+        {
+            var apps=await RegisteredApps.Catalog();
+            var hits=apps.Items.Where(e=>e.Path.StartsWith(@"shell:AppsFolder\"+family,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (packageId==null && hits.Length==1) packageId=hits[0].Path.Split('\\').Last();
+            if (packageId!=null)
+            {
+                string source=RegisteredApps.Source(packageId);
+                var match=hits.FirstOrDefault(e=>e.Path.Equals(source,StringComparison.OrdinalIgnoreCase));
+                var art=await Task.Run(()=>ShellArtwork.Load(source));
+                int at=pins.FindIndex(p=>p.Item.Id==id && p.Path==path);
+                if (closed || at<0) return;
+                var original=pins[at];
+                pins[at]=original with { PackageId=packageId,Item=original.Item with {
+                    DisplayName=match?.Name ?? original.Item.DisplayName,Icon=art ?? original.Item.Icon } };
+                if (!Dock.IsDraggingItem) Publish(null);
+                return;
+            }
+        }
         var icon = await Task.Run(() => NativeWindows.IconFor(path));
         int index = pins.FindIndex(p => p.Item.Id == id && p.Path == path);
         if (closed || icon == null || index < 0) return;
@@ -197,6 +220,7 @@ public partial class DockWindow
             items.Add(new(id, app.Name + " · 最近使用", DockItemKind.Application, false, app.Icon));
         }
         running = groups;
+        RefreshActivity();
         if (PreviewGallery!=null && (previewAnchor?.DataContext is not DockItemState shown ||
             !PreviewGallery.Matches(WindowsFor(shown.Id)))) DismissPreview();
         if (!allItems.SequenceEqual(items))
@@ -207,7 +231,7 @@ public partial class DockWindow
         if (save && host != null)
         {
             var saved = pins.Select(p => new SavedPin(p.Item.Id, p.Path, p.Item.Kind == DockItemKind.Stack,
-                p.LinkedApp,p.Separate)).ToArray();
+                p.LinkedApp,p.Separate,p.PackageId)).ToArray();
             preferences = preferences with { Pins = saved };
             host.Change(preferences);
         }
@@ -232,6 +256,7 @@ public partial class DockWindow
     private void ActivatePin(DockItemState item, Button anchor)
     {
         if (Dock.IsDraggingItem || busy || closed) return;
+        if (item.Kind==DockItemKind.Stack) DismissPreview();
         PulseIcon(item.Id, anchor);
         CollapsePanels();
         if (Keyboard.Modifiers == ModifierKeys.Control && PathOf(item.Id) is { } location)
@@ -243,22 +268,31 @@ public partial class DockWindow
             pressedFrom=null;
             var selected = NativeWindows.Preferred(group.Windows,Screen?.Handle??0,from);
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && !NativeWindows.Minimized(selected))
-                Report(NativeWindows.ChangeWindow(group.Target, selected, false));
+                MinimizeWindow(group.Target,selected);
             else if (group.Windows.Length > 1 && (preferences.WindowsClick || selected.Handle==from))
-                Choose(anchor, group.Target, group.Windows);
+                Choose(anchor, group.Target, group.Windows.OrderByDescending(w=>w.Monitor==Screen?.Handle).ToArray());
             else if ((Screen==null || Screen.Handle==selected.Monitor) &&
                 ShouldMinimize(preferences.WindowsClick,selected,from,NativeWindows.Minimized(selected)))
-                Report(NativeWindows.ChangeWindow(group.Target, selected, false));
+                MinimizeWindow(group.Target,selected);
             else Open(anchor, group.Target, selected);
             return;
         }
-        if (recentItems.TryGetValue(item.Id, out var last)) { Open(anchor, last.Target); return; }
+        if (recentItems.TryGetValue(item.Id, out var last)) { OpenRecent(anchor,last); return; }
         OpenPin(anchor,pins.Find(p => p.Item.Id == item.Id));
+    }
+
+    private void OpenRecent(Button anchor,RunningApp app)
+    {
+        if (RegisteredApps.Valid(app.AppId)) Report(ShellCommands.Open(RegisteredApps.Source(app.AppId!)));
+        else Open(anchor,app.Target);
     }
 
     private void OpenPin(Button anchor,Pin? pin)
     {
-        if (pin?.Imported is { } imported)
+        if (pin?.Item.Kind==DockItemKind.Stack && pin.Path!=null && host!=null)
+            OpenDockPanel(anchor,PanelPage.Folder,pin.Path);
+        else if (pin?.PackageId is string id) Report(ShellCommands.Open(RegisteredApps.Source(id)));
+        else if (pin?.Imported is { } imported)
         {
             if (imported.Target != null)
             {
@@ -267,8 +301,26 @@ public partial class DockWindow
             }
             else Report(ShellCommands.Open(imported.Source));
         }
+        else if (pin?.Path is string path && RegisteredApps.Family(path) is string family)
+            OpenLegacyPackage(pin,family);
         else if (pin?.Target != null) Open(anchor, pin.Target);
         else if (pin?.Path != null) Report(ShellCommands.Open(pin.Path));
+    }
+
+    private async void OpenLegacyPackage(Pin pin,string family)
+    {
+        var catalog=await RegisteredApps.Catalog();
+        if (closed || !pins.Any(p=>p.Item.Id==pin.Item.Id && p.Path==pin.Path)) return;
+        var hits=catalog.Items.Where(e=>e.Path.StartsWith(@"shell:AppsFolder\"+family,StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (hits.Length==1) Report(ShellCommands.Open(hits[0].Path));
+        else if (hits.Length>1)
+        {
+            var choices=ThemedMenu(Launchpad,PopupSide);
+            foreach (var hit in hits) MenuAction(choices,hit.Name,()=>Report(ShellCommands.Open(hit.Path)),iconPath:hit.Path);
+            menu=choices;
+            menu.IsOpen=true;
+        }
+        else Report(false);
     }
 
     internal void SelectWindow(RunningApp app, WindowRef entry) => OpenFromMenu(Launchpad, app.Target, entry,false);
@@ -311,7 +363,7 @@ public partial class DockWindow
             });
         if (recentItems.TryGetValue(item.Id, out var last))
         {
-            MenuAction(menu, "打开", () => Open(anchor, last.Target));
+            MenuAction(menu, "打开", () => OpenRecent(anchor,last));
             MenuAction(menu, "固定到 Dock", () => PinRunning(last));
             MenuAction(menu, "从最近使用移除", () => { recent.Remove(last); Publish(null); });
         }
@@ -319,11 +371,19 @@ public partial class DockWindow
         {
             void Windows(RunningApp owner)
             {
-                foreach (var window in owner.Windows)
+                var displays=Display.All();
+                foreach (var window in owner.Windows.OrderByDescending(w=>w.Monitor==Screen?.Handle))
                 {
-                    var entry = MenuAction(menu, window.Title, () => OpenFromMenu(anchor, owner.Target, window),owner.Icon);
+                    int index=Array.FindIndex(displays,d=>d.Handle==window.Monitor);
+                    string caption=displays.Length<=1 || index<0 ? window.Title :
+                        (window.Monitor==Screen?.Handle ? "本屏" : $"屏幕 {index+1}")+"  ·  "+window.Title;
+                    var entry = MenuAction(menu,caption,()=>OpenFromMenu(anchor,owner.Target,window,Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)),owner.Icon);
                     entry.IsChecked=window.Handle==desktop.Foreground;
-                    AutomationProperties.SetName(entry, window.Title);
+                    AutomationProperties.SetName(entry,caption);
+                    if (Screen!=null && index>=0 && window.Monitor!=Screen.Handle)
+                    {
+                        entry.ToolTip="在原屏幕显示 · 按住 Shift 点击移到本屏";
+                    }
                 }
             }
             var app=group.Main;
@@ -338,9 +398,11 @@ public partial class DockWindow
                 MenuAction(menu,"新开窗口",async ()=>Report(await app.Target.LaunchAsync(Screen)==null))
                     .ToolTip="请求应用打开新窗口，单实例应用可能复用已有窗口";
             var selected = NativeWindows.Preferred(app.Windows,Screen?.Handle??0,desktop.Foreground);
+            if (Screen is { } current && selected.Monitor!=0 && selected.Monitor!=current.Handle)
+                MenuAction(menu,"移到本屏",()=>OpenFromMenu(anchor,app.Target,selected,true));
             if (NativeWindows.Minimized(selected))
-                MenuAction(menu, "恢复窗口", () => OpenFromMenu(anchor, app.Target, selected));
-            else MenuAction(menu, "最小化窗口", () => Report(NativeWindows.ChangeWindow(app.Target, selected, false)));
+                MenuAction(menu, "恢复窗口", () => OpenFromMenu(anchor, app.Target, selected,false));
+            else MenuAction(menu, "最小化窗口", () => MinimizeWindow(app.Target,selected));
             if (app.Windows.Length==1 && group.Launcher==null)
                 MenuAction(menu, "关闭窗口", () => Report(NativeWindows.ChangeWindow(app.Target, selected, true)));
             else
@@ -367,6 +429,9 @@ public partial class DockWindow
                 AddLinkChoices(menu,app);
             }
         }
+        if (item.Kind==DockItemKind.Stack && PathOf(item.Id) is string directory)
+            MenuAction(menu,"打开文件夹",()=>Report(ShellCommands.Open(directory)));
+        AddRecentDocuments(menu,item);
         if (item.IsPinned) AddUnlinkChoice(menu,item.Id,group);
         if (PathOf(item.Id) is { } path) MenuAction(menu, "在资源管理器中显示", () => ShowLocation(path));
         if (item.IsPinned) MenuAction(menu, "取消固定", () => Unpin(item.Id));
@@ -380,6 +445,11 @@ public partial class DockWindow
         {
             pins.Add(new(new(row.Id[4..], row.Label, DockItemKind.Application, true), app.Target));
             Publish(null, true);
+        }
+        else if (RegisteredApps.Valid(app.AppId) && RegisteredApps.Family(app.Target.FileName)!=null)
+        {
+            AddPath(Guid.NewGuid().ToString("N"),app.Target.FileName,pins.Count,false,app.AppId);
+            Publish(null,true);
         }
         else Insert([app.Target.FileName], pins.Count, false);
     }

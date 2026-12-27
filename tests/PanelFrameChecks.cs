@@ -61,14 +61,14 @@ internal static class PanelFrameChecks
             Pump(165);
             if(cycle%4<2)
             {
-                Click(dock.ControlCenter);
+                Click(dock.CloseSettings);
                 Pump(80);
-                Reverse(dock.ControlCenter,dock.Settings);
+                Reverse(dock.CloseSettings,dock.Settings);
                 Pump(20);
-                Reverse(dock.ControlCenter,dock.Settings);
+                Reverse(dock.CloseSettings,dock.Settings);
                 Pump(260);
                 if (!dock.Settings.HasFrame || dock.Settings.Opacity!=1) throw new Exception("Settings reopen failed");
-                Click(dock.ControlCenter);
+                Click(dock.CloseSettings);
                 Pump(960);
             }
             Pump(170);
@@ -213,9 +213,9 @@ internal static class PanelFrameChecks
             {
                 var bar=bars[i];
                 var dock=docks[i];
-                foreach(var button in lab ? new[]{bar.Center,bar.Clock,dock.ControlCenter} : new[]{bar.Center,bar.Clock,bar.Tray,dock.ControlCenter})
+                foreach(var button in lab ? new[]{bar.Center,bar.Clock,dock.CloseSettings} : new[]{bar.Center,bar.Clock,bar.Tray,dock.CloseSettings})
                 {
-                    bool settings=button==dock.ControlCenter;
+                    bool settings=button==dock.CloseSettings;
                     void Click()=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Click();
                     Pump(settings?850:620);
@@ -291,7 +291,7 @@ internal static class PanelFrameChecks
             var bar=bars[i];
             if (dock.Dock.ReducedMotion) throw new Exception("Animation disabled");
             void Center() => bar.Center.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            void Settings() => dock.ControlCenter.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void Settings() => dock.CloseSettings.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             foreach(bool settings in new[]{false,true})
             {
                 Action toggle=settings ? Settings : Center;

@@ -9,7 +9,7 @@ using System.Windows.Threading;
 
 namespace IDock;
 
-internal enum PanelPage { Center, Network, Volume, Power, Calendar, Tray, Desktop, Search, Start, Overflow }
+internal enum PanelPage { Center, Network, Volume, Power, Calendar, Tray, Desktop, Search, Start, Overflow, Folder }
 
 internal partial class BarPanel : Window
 {
@@ -197,6 +197,7 @@ internal partial class BarPanel : Window
         lifetime = new();
         page = next;
         PowerStrip.Visibility=next==PanelPage.Start ? Visibility.Visible : Visibility.Collapsed;
+        Heading.ToolTip=null;
         Heading.Text = Title = next switch
         {
             PanelPage.Network => "Wi-Fi", PanelPage.Volume => "声音", PanelPage.Power => "电池",
@@ -204,7 +205,7 @@ internal partial class BarPanel : Window
             PanelPage.Search => "搜索应用", PanelPage.Start => "开始", PanelPage.Overflow => "更多应用", _ => "控制中心"
         };
         Back.Visibility = pages.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Refresh.Visibility = next is PanelPage.Network or PanelPage.Search or PanelPage.Tray or PanelPage.Desktop
+        Refresh.Visibility = next is PanelPage.Network or PanelPage.Search or PanelPage.Tray or PanelPage.Desktop or PanelPage.Folder
             ? Visibility.Visible : Visibility.Collapsed;
         Scroll.ScrollToHome();
         switch (next)
@@ -215,6 +216,7 @@ internal partial class BarPanel : Window
             case PanelPage.Calendar: Month(DateTime.Today); break;
             case PanelPage.Power: PowerPage(); break;
             case PanelPage.Tray: TrayPage(lifetime.Token); break;
+            case PanelPage.Folder: FolderPage(lifetime.Token); break;
             case PanelPage.Overflow: OverflowPage(); break;
             case PanelPage.Search: case PanelPage.Desktop: case PanelPage.Start: Catalog(next, lifetime.Token); break;
         }

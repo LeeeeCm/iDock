@@ -120,7 +120,7 @@ public partial class DockWindow
         if (host==null) return;
         Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle,()=>
         {
-            if (closed || IsActive || settingsWindow?.IsActive==true ||
+            if (closed || IsActive || settingsWindow?.IsActive==true || desktopPanel?.IsActive==true ||
                 menu?.IsOpen==true || Dock.IsDraggingItem) return;
             // On a change of edge Windows may reactivate the same HWND
             // while WPF still reports both of its activation flags as false.

@@ -2,7 +2,6 @@ using Microsoft.Win32;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Windows.Media;
 
 namespace IDock;
@@ -59,10 +58,10 @@ internal static class WindowsPins
             {
                 string? app = null;
                 LaunchTarget? target = null;
-                if (path.Length <= 160 && Regex.IsMatch(path,@"\A[A-Za-z0-9.-]+_[a-zA-Z0-9]{13}![\w.-]+\z"))
+                if (RegisteredApps.Valid(path))
                 {
                     app = path;
-                    path = @"shell:AppsFolder\" + app;
+                    path = RegisteredApps.Source(app);
                 }
                 else
                 {

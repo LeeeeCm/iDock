@@ -105,6 +105,40 @@ internal static class ShellLayoutChecks
         }
     }
 
+    // Simulate a shell component repeatedly clearing an owned inset. Count
+    // transitions, not just the result after the final heartbeat.
+    private static void RepeatedReset()
+    {
+        var listener=FindWindow(null,"iDock work area");
+        if (listener==0 || WindowTarget.GetWindowThreadProcessId(listener,out int pid)==0)
+            throw new Exception("Missing test guard");
+        using var guard=System.Diagnostics.Process.GetProcessById(pid);
+        if (guard.MainModule?.FileName!=Environment.ProcessPath || pid==Environment.ProcessId)
+            throw new Exception("Unexpected work area listener");
+        foreach (var screen in Display.All())
+        {
+            for(int i=0;i<90 && screen.MissingMenuInset();i++) Pump(50);
+            if (screen.MissingMenuInset()) throw new Exception("Missing initial work area");
+            int transitions=0;
+            for(int i=0;i<10;i++)
+            {
+                var reset=screen.Work with { Top=screen.Bounds.Top };
+                if (!screen.MissingMenuInset())
+                {
+                    if (!SetArea(0x2f,0,ref reset,0)) throw new Exception("Failed to reset work area");
+                    transitions++;
+                }
+                if (Notify(listener,0x001a,0x2f,0,0x22,500,out _)==0) throw new Exception("Guard timed out");
+                Pump(45);
+            }
+            for(int i=0;i<40 && screen.MissingMenuInset();i++) Pump(50);
+            Pump(250);
+            Console.WriteLine($"reset burst display={screen.Device} transitions={transitions} restored={!screen.MissingMenuInset()}");
+            if (transitions is <1 or >2 || Display.All().Single(d=>d.Device==screen.Device).Work!=screen.Work)
+                throw new Exception("Work area oscillated or did not recover");
+        }
+    }
+
     private static void SwitchAndMaximize(Dictionary<nint,Window> maximized)
     {
         var displays=Display.All();
@@ -177,7 +211,7 @@ internal static class ShellLayoutChecks
         if (samples<100) throw new Exception("Insufficient stability samples");
         Console.WriteLine($"PASS {displays.Length*5} maximize/restore cycles, {switches} focus checks, {samples} samples per display");
     }
-    public static void Run(bool stress=false,bool force=false,bool stability=false)
+    public static void Run(bool stress=false,bool force=false,bool stability=false,bool burst=false)
     {
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
@@ -244,6 +278,20 @@ internal static class ShellLayoutChecks
                 Console.WriteLine("PASS reservations and taskbars");
             }
             Settle(true);
+            if (burst)
+            {
+                // Start the idle scenario after Explorer finishes its initial animation.
+                var steady=Display.All();
+                for(int i=0;i<100;i++)
+                {
+                    Pump(40);
+                    if (!Display.All().SequenceEqual(steady)) throw new Exception("Idle work area changed before reset");
+                    CheckFrames(steady);
+                }
+                Console.WriteLine("PASS static maximized windows throughout 100 idle samples");
+                RepeatedReset();
+                CheckFrames(Display.All());
+            }
             if (stability)
             {
                 SwitchAndMaximize(maximized);

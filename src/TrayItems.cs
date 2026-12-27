@@ -13,6 +13,31 @@ internal sealed class TrayItems(WindowsPin[] pins)
     [DllImport("user32")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32")] private static extern nint GetShellWindow();
     private static nint Overflow => FindWindow("TopLevelWindowForOverflowXamlIsland",null);
+    // Explorer creates its overflow tree lazily. In preview mode offer an
+    // explicit handoff only when the real, visible taskbar owns the chevron.
+    internal static bool NeedsOverflow => Overflow==0 && IsWindowVisible(FindWindow("Shell_TrayWnd",null));
+
+    internal static bool OpenOverflow()
+    {
+        try
+        {
+            var shell=FindWindow("Shell_TrayWnd",null);
+            if (!OwnedByShell(shell) || !IsWindowVisible(shell) || NativeVisible) return false;
+            var bridge=Bridge(shell);
+            if (!OwnedByShell(bridge)) return false;
+            foreach (AutomationElement button in Buttons(bridge))
+            {
+                if (button.Current.AutomationId!="SystemTrayIcon" || !button.Current.IsEnabled ||
+                    button.Current.Name is not ("显示隐藏的图标" or "显示隐藏图标" or "Show hidden icons") ||
+                    !button.TryGetCurrentPattern(InvokePattern.Pattern,out var command)) continue;
+                ((InvokePattern)command).Invoke();
+                return true;
+            }
+        }
+        catch (Exception e) when (Unavailable(e)) { }
+        return false;
+    }
+
     internal static bool NativeVisible => IsWindowVisible(Overflow);
     private static bool OwnedByShell(nint hwnd) => hwnd!=0 &&
         WindowTarget.GetWindowThreadProcessId(GetShellWindow(),out int pid)!=0 &&

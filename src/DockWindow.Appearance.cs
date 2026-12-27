@@ -199,21 +199,19 @@ public partial class DockWindow
             sender == DesktopOnly ? MenuHiding.Desktop : MenuHiding.FullScreen
     });
 
-    private void BehaviorOptions(object sender, RoutedEventArgs e) => Options(false, !BehaviorPage.IsVisible);
-    private void MoreOptions(object sender, RoutedEventArgs e) => Options(!Details.IsVisible);
-    private void WindowOptionsClick(object sender,RoutedEventArgs e) => Options(false,windows:!WindowPage.IsVisible);
-    private void Options(bool advanced, bool behavior = false, bool windows=false)
+    private void JumpSection(object sender, RoutedEventArgs e)
     {
-        PanelTitle.Text = windows ? "窗口管理" : behavior ? "交互设置" : advanced ? "更多自定义" : "控制中心";
-        WindowOptions.Content=windows ? "返回" : "窗口管理";
-        WindowPage.Visibility=windows ? Visibility.Visible : Visibility.Collapsed;
-        Behavior.ToolTip = Behavior.Content = behavior ? "返回" : "交互";
-        Customize.ToolTip = Customize.Content = advanced ? "返回" : "更多自定义";
-        BehaviorPage.Visibility = behavior ? Visibility.Visible : Visibility.Collapsed;
-        BasicSettings.Visibility = advanced || behavior || windows ? Visibility.Collapsed : Visibility.Visible;
-        Details.Visibility = advanced ? Visibility.Visible : Visibility.Collapsed;
-        if (Settings.IsVisible && !Dock.ReducedMotion) Present(windows ? WindowPage : behavior ? BehaviorPage : advanced ? Details : BasicSettings, .5);
+        if (sender is not Button { Tag: string name } || FindName(name) is not FrameworkElement section) return;
+        ControlMotion.Cancel(SettingsScroll);
+        SettingsScroll.ScrollToVerticalOffset(section.TranslatePoint(new Point(), (UIElement)SettingsScroll.Content).Y);
     }
+
+    private void OpenCenter(object sender, RoutedEventArgs e)
+    {
+        if (host==null) ToggleSettings(sender,e);
+        else OpenDockPanel(ControlCenter, PanelPage.Center);
+    }
+
     private void ToggleTopBar(object sender, RoutedEventArgs e) => Change(preferences with { TopBar = MenuSwitch.IsChecked == true });
     private void ToggleReplacement(object sender, RoutedEventArgs e) => host?.ToggleReplacement();
 
@@ -252,10 +250,13 @@ public partial class DockWindow
 
     internal void DismissForFullscreen()
     {
+        flight?.Close();
+        if (grip!=null) SizeGrip.ReleaseMouseCapture();
         StopLens();
         if (menu != null) menu.IsOpen = false;
         trayPanel?.Close();
         StopLoading();
+        if (desktopPanel!=null) CloseDesktopPanel(true);
         Picker.Visibility = Settings.Visibility = Visibility.Collapsed;
     }
 
@@ -264,9 +265,10 @@ public partial class DockWindow
         if (!IsEnabled) return;
         host?.RefreshStartup();
         ShowPanelRequested?.Invoke();
-        if (Picker.IsVisible) { SetPicker(false); Picker.Visibility = Visibility.Collapsed; }
+        if (Picker.IsVisible) { SetPicker(false); CloseDesktopPanel(true); Picker.Visibility = Visibility.Collapsed; }
         if (!IsActive) Activate();
-        Options(false);
+        ControlMotion.Cancel(SettingsScroll);
+        SettingsScroll.ScrollToTop();
         if (host?.Replacing==true) PrepareSettings();
         Present(Settings, .9);
         if (settingsWindow is { } pane)
@@ -336,18 +338,19 @@ public partial class DockWindow
         if (menu?.IsOpen==true) menu.Resources["GlassScene"]=context;
     }
     private void OpenTray(object sender, RoutedEventArgs e) => OpenDockPanel(ControlCenter, PanelPage.Tray);
-    private void OpenDockPanel(Button anchor, PanelPage page)
+    private void OpenDockPanel(Button anchor, PanelPage page,string? folder=null)
     {
         if (host == null || !IsEnabled) return;
         CollapsePanels();
         if (trayPanel?.Anchor == anchor && trayPanel.IsHitTestVisible) { trayPanel.ExitPanel(); return; }
         if (trayPanel?.Anchor == anchor && trayPanel.IsVisible)
         {
+            trayPanel.FolderPath=folder;
             trayPanel.Retarget(anchor,page);
             return;
         }
         trayPanel?.ExitPanel();
-        var panel = trayPanel = new BarPanel(null, anchor, this, host);
+        var panel = trayPanel = new BarPanel(null, anchor, this, host) { FolderPath=folder };
         panel.Closed += (_, _) => { if (trayPanel==panel) trayPanel=null; };
         panel.Open(page);
     }
@@ -463,6 +466,7 @@ public partial class DockWindow
     {
         if (!Dock.ReducedMotion && Dot.IsMouseOver && !Dock.IsDraggingItem)
             Dot.Illuminate(e.GetPosition(Dot).X);
+        if (grip!=null || SizeGrip.IsMouseOver) return;
         if (e.LeftButton==MouseButtonState.Pressed && Dock.IsMouseCaptureWithin && !Dock.IsDraggingItem) return;
         if (Dock.ReducedMotion || Dock.IsDraggingItem || e.LeftButton == MouseButtonState.Pressed ||
             Picker.IsVisible || Settings.IsVisible || !Surface.IsMouseOver)

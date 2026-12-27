@@ -69,6 +69,10 @@ internal static class DesktopChecks
         Check(NativeWindows.NeedsFit(display,work,screen with { Left=-2564,Top=-83 }) &&
             !NativeWindows.NeedsFit(display,work,work) && !NativeWindows.NeedsFit(display,work,screen with { Right=-400 }),
             "fit DPI frame drift, skip aligned or partial windows");
+        Check(NativeWindows.FrameCurrent(display,screen,screen with { Top=screen.Top-12,Bottom=screen.Bottom+12 }) &&
+            !NativeWindows.FrameCurrent(display,screen,work with { Top=work.Top-12 }) &&
+            !NativeWindows.FrameCurrent(display,work,screen with { Top=screen.Top-12 }),
+            "stale compositor frame cannot double-apply menu movement");
         Check(StartKey.OverFullscreen([screen],new() { X=-1,Y=0 }) &&
             !StartKey.OverFullscreen([screen],new() { X=0,Y=0 }), "Win passthrough limited to fullscreen display");
         Check(DockEdge.Left.Place(screen, -2560, 160, 800, 1.5) == (-2556,320) &&
@@ -215,7 +219,7 @@ internal static class DesktopChecks
             dock.SearchSwitch.IsChecked = dock.BinSwitch.IsChecked = dock.ViewSwitch.IsChecked = true;
             dock.SearchSwitch.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             dock.UpdateLayout();
-            Check(dock.Details.IsVisible && !dock.BasicSettings.IsVisible && dock.SystemSearch.IsVisible &&
+            Check(dock.Details.IsVisible && dock.BasicSettings.IsVisible && dock.SettingsScroll.VerticalOffset>0 && dock.SystemSearch.IsVisible &&
                 dock.TaskView.IsVisible && dock.RecycleBin.IsVisible && dock.Dock.SlotMargin.Left == 6, "advanced spacing and optional controls");
             capture(dock.Frame, "customize");
             dock.Defaults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

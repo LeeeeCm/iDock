@@ -17,14 +17,15 @@ public sealed class DockSlider : Slider
         if (!e.Handled && Template?.FindName("PART_Track",this) is Track { Thumb: { } thumb } track)
         {
             var point = e.GetPosition(track);
-            bool grab = thumb.IsMouseOver;
             double half = thumb.ActualWidth * .5;
-            double length = track.PointToScreen(new(track.ActualWidth-half,0)).X - track.PointToScreen(new(half,0)).X;
+            double start = track.PointToScreen(new(half,0)).X;
+            double pointer = track.PointToScreen(point).X;
+            bool grab = thumb.IsMouseOver;
+            double length = track.PointToScreen(new(track.ActualWidth-half,0)).X - start;
             if (Math.Abs(length) > 1 && CaptureMouse())
             {
-                originX = track.PointToScreen(point).X;
-                unitsPerPixel = (Maximum-Minimum) / length;
-                originValue = grab ? Value : Math.Clamp(track.ValueFromPoint(point),Minimum,Maximum);
+                BeginGesture(start,length,pointer,grab);
+                Scrubbing = true;
                 e.Handled = true;
                 Focus();
                 SetCurrentValue(ValueProperty,originValue);
@@ -34,11 +35,19 @@ public sealed class DockSlider : Slider
         base.OnPreviewMouseLeftButtonDown(e);
     }
 
+    internal void BeginGesture(double start, double length, double pointer, bool grab)
+    {
+        originX = pointer;
+        unitsPerPixel = (Maximum-Minimum) / length;
+        originValue = grab ? Value : Math.Clamp(Minimum + (pointer-start)*unitsPerPixel,Minimum,Maximum);
+    }
+
+    internal double GestureValue(double pointer) =>
+        Math.Clamp(originValue + (pointer-originX)*unitsPerPixel,Minimum,Maximum);
+
     private void Scrub(MouseEventArgs e)
     {
-        double delta = PointToScreen(e.GetPosition(this)).X - originX;
-        if (Math.Abs(delta) >= .5) Scrubbing = true;
-        if (Scrubbing) SetCurrentValue(ValueProperty, Math.Clamp(originValue + delta * unitsPerPixel,Minimum,Maximum));
+        if (Scrubbing) SetCurrentValue(ValueProperty, GestureValue(PointToScreen(e.GetPosition(this)).X));
         e.Handled = true;
     }
 

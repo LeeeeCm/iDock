@@ -135,8 +135,9 @@ for ($run=1;$run -le $Runs;$run++) {
                 Start-Sleep -Milliseconds 260
             }
             Invoke-LocalControl $docks[$i] ControlCenter
+            Invoke-LocalControl $docks[$i] DockSettings
             Measure-Usage "$i-Settings" 850 $docks[$i].Current.NativeWindowHandle
-            Invoke-LocalControl $docks[$i] ControlCenter
+            Invoke-LocalControl $docks[$i] CloseSettings
             # Let the previous screen finish its auto-hide grace interval and
             # retreat before activating a panel on another screen.
             Start-Sleep -Milliseconds 900
@@ -148,6 +149,7 @@ for ($run=1;$run -le $Runs;$run++) {
         if (![MemoryDisplay]::Samples) {throw 'No continuous memory samples'}
         'run={0} samples={1} continuousPeakMiB={2:F1}' -f $run,[MemoryDisplay]::Samples,([MemoryDisplay]::Peak/1MB)
         Invoke-LocalControl $docks[0] ControlCenter
+        Invoke-LocalControl $docks[0] DockSettings
         Start-Sleep -Milliseconds 310
         Invoke-LocalControl $docks[0] Quit
         if (!$main.WaitForExit(5000) -or $main.ExitCode -ne 0) { throw 'Failed normal exit' }

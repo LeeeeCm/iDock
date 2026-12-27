@@ -8,7 +8,23 @@ namespace IDock;
 
 public partial class DockWindow
 {
-    internal Display? Screen { get; set; }
+    private Display? screen;
+    internal Display? Screen
+    {
+        get=>screen;
+        set
+        {
+            if (screen!=null && (screen.Bounds!=value?.Bounds || screen.Scale!=value?.Scale))
+            {
+                CloseDesktopPanel(true);
+                DismissPreview();
+                trayPanel?.ExitPanel();
+                if (grip!=null) SizeGrip.ReleaseMouseCapture();
+                flight?.Close();
+            }
+            screen=value;
+        }
+    }
     internal WindowGallery? PreviewGallery { get; private set; }
     private Button? hoverButton;
     private Button? previewAnchor;
@@ -98,7 +114,7 @@ public partial class DockWindow
         if (PreviewGallery==null)
         {
             var gallery=PreviewGallery=new WindowGallery(this,Screen,GalleryMode.Preview,
-                chosen=>{var anchor=previewAnchor??Launchpad; DismissPreview(); Open(anchor,chosen.App.Target,chosen.Window);},
+                chosen=>{var anchor=previewAnchor??Launchpad; DismissPreview(); Open(anchor,chosen.App.Target,chosen.Window,false);},
                 DismissPreview,chosen=>{DismissPreview(); Report(NativeWindows.ChangeWindow(chosen.App.Target,chosen.Window,true));});
             gallery.MouseLeave+=(_,_)=>{if(PreviewGallery==gallery) ArmPreview(150);};
             gallery.Closed+=(_,_)=>{if (PreviewGallery==gallery) {PreviewGallery=null;previewAnchor=null;}};

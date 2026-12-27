@@ -102,7 +102,8 @@ internal partial class BarPanel
         }
         var button=ActionButton(item.DisplayName,content,()=>Choose(false));
         button.Tag=item.Id;
-        button.ToolTip=item.DisplayName;
+        var status=dock.Status(item.Id);
+        button.ToolTip=status==default ? item.DisplayName : $"{item.DisplayName} · {status}";
         button.Padding=new Thickness(2,8,2,5);
         AutomationProperties.SetAutomationId(button,"Stack-"+item.Id);
         AutomationProperties.SetItemStatus(button,item.Active?"当前窗口":item.Running?"运行中":item.IsPinned?"已固定":"最近使用");

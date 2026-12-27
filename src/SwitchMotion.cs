@@ -60,10 +60,10 @@ public static class SwitchMotion
         if (e.OriginalSource!=box) return;
         double to=box.IsChecked==true ? 1d : 0d;
         double from=GetProgress(box);
-        box.SetValue(ProgressProperty,to);
         if (from==to || !box.IsVisible || !box.IsLoaded || !SystemParameters.ClientAreaAnimation ||
             SystemParameters.HighContrast || box.TryFindResource("GlassScene") is GlassPanel.Scene { Motion:false })
         {
+            box.SetValue(ProgressProperty,to);
             box.BeginAnimation(ProgressProperty,null);
             return;
         }
@@ -71,6 +71,11 @@ public static class SwitchMotion
         {
             EasingFunction=new SineEase { EasingMode=EasingMode.EaseOut }, FillBehavior=FillBehavior.Stop
         };
-        box.BeginAnimation(ProgressProperty,glide);
+        // Set the destination only after the clock owns the visible value.
+        // Otherwise a quick reversal briefly publishes the opposite endpoint.
+        var clock=glide.CreateClock();
+        box.ApplyAnimationClock(ProgressProperty,clock);
+        clock.Controller!.SeekAlignedToLastTick(TimeSpan.Zero,TimeSeekOrigin.BeginTime);
+        box.SetValue(ProgressProperty,to);
     }
 }

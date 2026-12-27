@@ -25,15 +25,19 @@ public sealed class MenuArtwork : Grid
     public string? Path { get=>(string?)GetValue(PathProperty); set=>SetValue(PathProperty,value); }
     public string Symbol { get=>(string)GetValue(SymbolProperty); set=>SetValue(SymbolProperty,value); }
     internal ImageSource? Source => icon.Source;
+    static MenuArtwork()
+    {
+        WidthProperty.OverrideMetadata(typeof(MenuArtwork),new FrameworkPropertyMetadata(22d));
+        HeightProperty.OverrideMetadata(typeof(MenuArtwork),new FrameworkPropertyMetadata(22d));
+    }
     public MenuArtwork()
     {
-        Width=Height=22;
         IsHitTestVisible=false;
         RenderOptions.SetBitmapScalingMode(icon,BitmapScalingMode.HighQuality);
         fallback.Text=Symbol;
         Children.Add(fallback);
         Children.Add(icon);
-        Loaded+=(_,_)=>Load();
+        Loaded+=(_,_)=>{ fallback.FontSize=Math.Max(15,Width*.7); Load(); };
         Unloaded+=(_,_)=>{ pending?.Cancel(); SetImage(null); };
     }
     private void SetImage(ImageSource? image)
@@ -58,6 +62,7 @@ public sealed class MenuArtwork : Grid
             {
                 result=await Task.Run(()=>
                 {
+                    if (RegisteredApps.IsEntry(path)) return ShellArtwork.Load(path,64);
                     if (!ProgramsCatalog.Local(path)) return null;
                     if (path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) && ProgramsCatalog.Read(path)==null) return null;
                     return (ImageSource?)ShellArtwork.Load(path,64) ?? NativeWindows.IconFor(path);

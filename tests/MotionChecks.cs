@@ -15,6 +15,145 @@ internal static class MotionChecks
         Dispatcher.PushFrame(frame);
     }
 
+    // Explicit native check. Use an isolated pin with a deliberately obsolete
+    // version and verify the registered app actually creates a visible window.
+    internal static void PaintPin()
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var host=new DesktopHost(false,true);
+        host.Start(false);
+        for(int i=0;i<200 && host.Preferences.KnownWindowsPins==null;i++) Wait(50);
+        if (host.Preferences.KnownWindowsPins==null) throw new Exception("Initial pin import timeout");
+        var dock=(DockWindow)app.MainWindow;
+        string path=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            @"WindowsApps\Microsoft.Paint_0.0.0.0_x64__8wekyb3d8bbwe\PaintApp\mspaint.exe");
+        string id=Guid.NewGuid().ToString("N");
+        dock.ImportPins(host.Preferences with {Pins=[new(id,path)]});
+        for(int i=0;i<180 && !dock.Dock.Items.Any(t=>t.Id==id && t.Icon!=null);i++) Wait(50);
+        var item=dock.Dock.Items.Single(t=>t.Id==id);
+        if (item.Icon==null || item.DisplayName=="mspaint") throw new Exception("Missing legacy icon mapping");
+        static Button? Find(DependencyObject root)
+        {
+            if (root is Button b) return b;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+                if (Find(VisualTreeHelper.GetChild(root,i)) is { } child) return child;
+            return null;
+        }
+        var list=(ListBox)dock.Dock.FindName("ItemsView");
+        var button=Find(list.ItemContainerGenerator.ContainerFromItem(item)) ?? throw new Exception("Missing pin");
+        var windows=new NativeWindows();
+        const string paint="Microsoft.Paint_8wekyb3d8bbwe!App";
+        if (windows.Snapshot().Apps.Any(a=>a.AppId==paint)) throw new Exception("Paint already open");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for(int i=0;i<60;i++)
+        {
+            Wait(160);
+            var active=windows.Snapshot().Apps.FirstOrDefault(a=>a.AppId==paint);
+            if (active==null) continue;
+            Console.WriteLine($"PASS {item.DisplayName} legacy pin opened {active.AppId} windows={active.Windows.Length}");
+            return;
+        }
+        throw new Exception("Missing Paint window after pin click");
+    }
+
+    internal static void DesktopPanel()
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        using var host=new DesktopHost(false,true);
+        host.Start(false);
+        Wait(550);
+        var dock=(DockWindow)app.MainWindow;
+        var display=dock.Screen!;
+        var catalog=Task.Run(()=>RegisteredApps.Read(CancellationToken.None)).GetAwaiter().GetResult();
+        var paint=catalog.Items.SingleOrDefault(x=>x.Path.Contains("Microsoft.Paint_",StringComparison.OrdinalIgnoreCase));
+        if (paint==null || !ProgramsCatalog.Current(paint) || !RegisteredApps.IsEntry(paint.Path) ||
+            RegisteredApps.IsEntry(paint.Path+" /arg") || ShellArtwork.Load(paint.Path)==null)
+            throw new Exception($"Expected registered Paint and valid artwork, count={catalog.Items.Length}");
+        Console.WriteLine($"PASS Windows registered={catalog.Items.Length}, {paint.Name} artwork");
+        foreach(var finish in new[]{Finish.Black,Finish.Clear,Finish.Frost,Finish.Liquid})
+        {
+            host.Change(host.Preferences with {Finish=finish});
+            Wait(400);
+            dock.Launchpad.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(480);
+            var pane=Window.GetWindow(dock.Picker);
+            if (pane==null || pane==dock || !pane.IsVisible || !dock.SearchBox.IsKeyboardFocused)
+                throw new Exception("Missing centered window or keyboard focus");
+            dock.AppsTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            for(int i=0;i<160 && !dock.NextPage.IsEnabled;i++) Wait(60);
+            Wait(750);
+            var center=dock.Picker.PointToScreen(new Point(dock.Picker.ActualWidth/2,dock.Picker.ActualHeight/2));
+            var bounds=display.Bounds;
+            if (Math.Abs(center.X-(bounds.Left+bounds.Width*.5))>2 || Math.Abs(center.Y-(bounds.Top+bounds.Height*.5))>2 ||
+                dock.Results.Items.Count!=28 || !dock.NextPage.IsEnabled || dock.Picker.ActualWidth<800)
+                throw new Exception($"Bad {finish} layout: center={center} bounds={bounds} items={dock.Results.Items.Count} status={dock.Notice.Text}");
+            Console.WriteLine($"PASS {finish} center={center} size={dock.Picker.RenderSize} frame={dock.Picker.HasFrame}");
+            if (finish is Finish.Frost or Finish.Liquid && !dock.Picker.HasFrame) throw new Exception("Missing live glass");
+            if (finish==Finish.Black)
+            {
+                var view=dock.Picker;
+                var frame=new System.Windows.Media.Imaging.RenderTargetBitmap((int)view.ActualWidth,(int)view.ActualHeight,96,96,PixelFormats.Pbgra32);
+                frame.Render(view);
+                var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
+                using var file=System.IO.File.Create(".artifacts/picker.png");
+                encoder.Save(file);
+            }
+            dock.NextPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(200);
+            if (!dock.PreviousPage.IsEnabled) throw new Exception("Page navigation failed");
+            dock.SearchBox.Text=paint.Name;
+            Wait(180);
+            if (!dock.Results.Items.Cast<DockWindow.Row>().Any(row=>row.Target?.FileName==paint.Path))
+                throw new Exception("Paint missing from search");
+            dock.Cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Wait(320);
+            if (pane.IsVisible || dock.Picker.IsVisible) throw new Exception("Overlay did not close");
+        }
+    }
+
+    internal static void CalendarWindow()
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        using var host=new DesktopHost(false,true);
+        host.Start(false);
+        host.Change(host.Preferences with { Finish=Finish.Black });
+        Wait(450);
+        var bar=app.Windows.OfType<MenuBar>().First();
+        bar.Reveal(true,false);
+        bar.Clock.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Wait(450);
+        var panel=bar.Panel ?? throw new Exception("Missing calendar");
+        Button[] Days()=>((Panel)((Border)panel.Rows.Children[1]).Child).Children.OfType<Button>().ToArray();
+        void Check(DateTime date)
+        {
+            var days=Days();
+            if (days.Length!=42 || days.Any(b=>b.ActualWidth<38 || !b.IsVisible) ||
+                !((TextBlock)panel.Rows.Children[3]).Text.Contains(ChineseDates.For(date).Lunar))
+                throw new Exception("Calendar cell layout or lunar detail failed");
+            Console.WriteLine($"PASS {date:d} cells={days.Length} width={days[0].ActualWidth} scroll={panel.Scroll.ScrollableHeight}");
+        }
+        Check(DateTime.Today);
+        var other=DateTime.Today.Day==1 ? DateTime.Today.AddDays(1) : DateTime.Today.AddDays(-1);
+        Days().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)==$"Day-{other:yyyyMMdd}")
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Wait(200);
+        Check(other);
+        ((DockPanel)panel.Rows.Children[0]).Children.OfType<Button>().Last().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Wait(200);
+        Check(DateTime.Today);
+        var view=panel.Scene;
+        var frame=new System.Windows.Media.Imaging.RenderTargetBitmap((int)view.ActualWidth,(int)view.ActualHeight,96,96,PixelFormats.Pbgra32);
+        frame.Render(view);
+        var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
+        using var file=System.IO.File.Create(".artifacts/calendar.png");
+        encoder.Save(file);
+        panel.Close();
+    }
+
     internal static void TraySession()
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -42,6 +181,23 @@ internal static class MotionChecks
         Wait(450);
         if (TrayItems.NativeVisible || bar.Panel!=null) throw new Exception("Bad tray dismissal");
         Console.WriteLine("PASS custom tray opened and dismissed with Explorer hidden");
+        host.Change(host.Preferences with { TopBar=false });
+        Wait(400);
+        var dock=(DockWindow)app.MainWindow;
+        dock.ControlCenter.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Wait(400);
+        var center=app.Windows.OfType<BarPanel>().Single(p=>p.Anchor==dock.ControlCenter);
+        var group=(StackPanel)((Border)center.Rows.Children[0]).Child;
+        var tray=group.Children.OfType<Button>().Single(b=>System.Windows.Automation.AutomationProperties.GetAutomationId(b)=="DockTray");
+        tray.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Wait(900);
+        CheckTray(center);
+        center.Back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Wait(300);
+        if (center.TrayButtons.Any() || center.Heading.Text!="控制中心") throw new Exception("Tray back navigation");
+        center.ExitPanel();
+        Wait(350);
+        Console.WriteLine("PASS Dock center tray and back without menu bar");
     }
 
     private static void CheckTray(BarPanel panel)

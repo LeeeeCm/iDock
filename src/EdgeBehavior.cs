@@ -153,6 +153,7 @@ public partial class DockWindow
     {
         if (!Equals(Resources["DockTipPosition"],PopupSide)) Resources["DockTipPosition"] = PopupSide;
         bool vertical = edge.IsSide();
+        SizeGrip.Cursor=vertical ? System.Windows.Input.Cursors.SizeWE : System.Windows.Input.Cursors.SizeNS;
         bool first = edge is DockEdge.Left or DockEdge.Top;
         UpdateMargin(edge,size);
         Body.Orientation = vertical ? System.Windows.Controls.Orientation.Horizontal : System.Windows.Controls.Orientation.Vertical;
@@ -173,13 +174,14 @@ public partial class DockWindow
         Strip.VerticalAlignment = VerticalAlignment.Center;
         Settings.VerticalAlignment = vertical ? VerticalAlignment.Center : VerticalAlignment.Bottom;
         Picker.VerticalAlignment = VerticalAlignment.Center;
-        Settings.Margin = Picker.Margin = edge switch
+        Settings.Margin = edge switch
         {
             DockEdge.Left => new(10, 0, 0, 0),
             DockEdge.Right => new(0, 0, 10, 0),
             DockEdge.Top => new(0, 10, 0, 0),
             _ => new(0, 0, 0, 10)
         };
+        if (desktopPanel==null) Picker.Margin=Settings.Margin;
         foreach (var (button, candidate) in new[] { (AtLeft, DockEdge.Left), (AtTop, DockEdge.Top),
                                                     (AtBottom, DockEdge.Bottom), (AtRight, DockEdge.Right) })
             button.Background = candidate == edge ? Selection : Brushes.Transparent;

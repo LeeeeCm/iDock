@@ -35,6 +35,15 @@ internal static class SwitchChecks
             throw new Exception($"Wrong initial state {box.Name}, expected={expected}");
     }
 
+    private static IEnumerable<Button> FindButtons(DependencyObject root)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+        {
+            if (child is Button button) yield return button;
+            else foreach (var item in FindButtons(child)) yield return item;
+        }
+    }
+
     internal static void Run(bool replace)
     {
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
@@ -48,6 +57,8 @@ internal static class SwitchChecks
         foreach (var bar in app.Windows.OfType<MenuBar>()) CheckToolWindow(bar);
         void Open()
         {
+            if (!dock.IsActive)
+                System.Windows.Automation.AutomationElement.FromHandle(new WindowInteropHelper(dock).Handle).SetFocus();
             dock.OpenSettings();
             dock.UpdateLayout();
             Verify(dock.Magnify,SystemParameters.ClientAreaAnimation && host.Preferences.Magnify);
@@ -63,7 +74,42 @@ internal static class SwitchChecks
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             dock.UpdateLayout();
         }
+        if (!replace)
+        {
+            host.Change(host.Preferences with { TopBar=false });
+            Pump(350);
+            Click(dock.ControlCenter);
+            Pump(280);
+            var center=app.Windows.OfType<BarPanel>().Single(p=>p.Anchor==dock.ControlCenter);
+            if (dock.Settings.IsVisible || !center.IsVisible || !center.IsHitTestVisible)
+                throw new Exception("Dock must open system controls first");
+            var buttons=FindButtons(center.Rows).ToDictionary(System.Windows.Automation.AutomationProperties.GetName);
+            foreach (var name in new[]{"日期和时间","Wi-Fi","系统托盘","iDock 设置"})
+                if (!buttons.ContainsKey(name)) throw new Exception("Missing "+name);
+            Click(buttons["iDock 设置"]);
+            Pump(320);
+            if (!dock.Settings.IsVisible || center.IsVisible) throw new Exception("Settings handoff failed");
+            Click(dock.Behavior);
+            Pump(100);
+            if (dock.SettingsScroll.VerticalOffset<=0 || !dock.WindowPage.IsVisible || !dock.BasicSettings.IsVisible)
+                throw new Exception("Settings section navigation failed");
+            dock.CollapsePanels();
+            Pump(300);
+            Console.WriteLine("PASS system center without menu bar, settings handoff and section jump");
+        }
         Open();
+        foreach (var slider in new[]{dock.SizeSlider,dock.RoundSlider,dock.LensSlider,dock.GapSlider,dock.ZoomSlider,dock.SpeedSlider})
+        {
+            double range=slider.Maximum-slider.Minimum;
+            slider.BeginGesture(-600,400,-390,true);
+            if (slider.GestureValue(-390)!=slider.Value ||
+                Math.Abs(slider.GestureValue(-370)-Math.Min(slider.Maximum,slider.Value+.05*range))>1e-6)
+                throw new Exception("Thumb jumped on drag "+slider.Name);
+            slider.BeginGesture(-600,400,-300,false);
+            if (Math.Abs(slider.GestureValue(-300)-(slider.Minimum+.75*range))>1e-6)
+                throw new Exception("Incorrect track click "+slider.Name);
+        }
+        Console.WriteLine("PASS six slider grab offsets and track clicks");
         Console.WriteLine("PASS first template matches settings and replacement");
         Click(dock.Behavior);
         Verify(dock.RunningDots,true);
@@ -77,8 +123,10 @@ internal static class SwitchChecks
         if (!host.Preferences.AllowInFullscreen || host.Preferences.HideMenuOnMaximize)
             throw new Exception("Fullscreen preference must be independent of maximize");
         Pump(270);
+        Console.WriteLine($"before reverse active={dock.IsActive} visible={dock.Recents.IsVisible} loaded={dock.Recents.IsLoaded} reduced={dock.Dock.ReducedMotion}");
         dock.Recents.IsChecked=false;
-        Pump(60);
+        // Sample the first intermediate frame rather than a wall-clock delay.
+        for(int i=0;i<24 && Value(dock.Recents)==16;i++) Pump(8);
         var mid=Value(dock.Recents);
         dock.Recents.IsChecked=true;
         if (SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast &&
@@ -89,6 +137,8 @@ internal static class SwitchChecks
         Console.WriteLine("PASS interaction page and glide reversal");
         Click(dock.Behavior);
         host.Change(host.Preferences with { Search=true, TaskView=true,RecycleBin=false,RecentApps=false,WindowsClick=true });
+        // The single scrolling page keeps switches loaded during preference changes.
+        Pump(240);
         Click(dock.Customize);
         Verify(dock.SearchSwitch,true);
         Verify(dock.ViewSwitch,true);

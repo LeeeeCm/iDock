@@ -101,6 +101,7 @@ function Find-Dock($processId) {
 }
 function Exit-Dock($window) {
     Invoke-Button (Find-Button $window ControlCenter)
+    if ($mode -eq '--preview') { Invoke-Button (Find-Button $window DockSettings) }
     Invoke-Button (Find-Button $window Quit)
 }
 foreach ($mode in @('--preview', '--probe --timing --reduce-motion')) {
@@ -189,6 +190,7 @@ foreach ($mode in @('--preview', '--probe --timing --reduce-motion')) {
             $null = Find-Button $window DesktopTab
             Invoke-Button (Find-Button $window Cancel)
             Invoke-Button (Find-Button $window ControlCenter)
+            Invoke-Button (Find-Button $window DockSettings)
             Start-Sleep -Milliseconds 250
             foreach ($edge in 'AtLeft','AtTop','AtRight','AtBottom') {
                 Invoke-Button (Find-Button $window $edge)
@@ -246,11 +248,21 @@ foreach ($mode in @('--preview', '--probe --timing --reduce-motion')) {
             foreach ($id in 'Home','Current','Windows','Tray','Clock','Center') { $null = Find-Button $bars[0] $id }
             if ([System.Windows.SystemParameters]::WorkArea -ne $initialArea) { throw 'Menu changed work area' }
             "Preview themes and menu OK bounds=$($bars[0].Current.BoundingRectangle)"
-            Invoke-Button (Find-Button $window ControlCenter)
+            Invoke-Button (Find-Button $window CloseSettings)
             Start-Sleep -Milliseconds 220
             foreach($id in 'Start','Center','Network','Volume','Clock','Tray','Desktop','Search') {
                 if ($id -eq 'Start') { Invoke-Button (Find-Button $window Start) }
                 else { Invoke-Button (Find-Button $bars[0] $id) }
+                if ($id -eq 'Desktop') {
+                    $picker=Find-Button $window Results
+                    Start-Sleep -Milliseconds 420
+                    $bounds=$picker.Current.BoundingRectangle
+                    if ($bounds.Width -lt 500 -or $bounds.Height -lt 360) {throw "Desktop overlay too small $bounds"}
+                    if ([System.Windows.SystemParameters]::WorkArea -ne $initialArea) {throw 'Desktop changed work area'}
+                    Invoke-Button (Find-Button $window Cancel)
+                    Start-Sleep -Milliseconds 220
+                    continue
+                }
                 $panel=$null
                 $match=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'Dismiss')
                 for($i=0;$i -lt 36 -and !$panel;$i++) {

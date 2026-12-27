@@ -13,9 +13,9 @@
    <Style x:Key="SectionRule" TargetType="Border">
     <Setter Property="Background" Value="{DynamicResource Ink}"/>
     <Setter Property="local:GlassPanel.LocalContrast" Value="True"/>
-    <Setter Property="Width" Value="1"/>
-    <Setter Property="Opacity" Value=".34"/>
-    <Setter Property="CornerRadius" Value=".5"/>
+    <Setter Property="Width" Value="2"/>
+    <Setter Property="Opacity" Value=".62"/>
+    <Setter Property="CornerRadius" Value="1"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="HorizontalAlignment" Value="Center"/>
     <Setter Property="IsHitTestVisible" Value="False"/>
@@ -52,6 +52,8 @@
    <DataTemplate x:Key="PinArt">
     <Grid x:Name="IconUnit">
      <Button x:Name="Pin" Style="{StaticResource IconButton}" Click="Launch" PreviewMouseRightButtonUp="PinMenu"
+             AllowDrop="True" PreviewDragEnter="DocumentOver" PreviewDragOver="DocumentOver"
+             PreviewDragLeave="DocumentLeave" PreviewDrop="DocumentDrop"
              MouseEnter="PreviewEnter" MouseLeave="PreviewLeave" ToolTipOpening="PreviewToolTip"
              Focusable="False" ToolTip="{Binding DisplayName}"
              AutomationProperties.AutomationId="{Binding Id}" AutomationProperties.Name="{Binding DisplayName}"
@@ -59,6 +61,7 @@
              Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType=c:DockControl}}">
       <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource AppGlyph}"/>
      </Button>
+     <local:DockActivity IsHitTestVisible="False" LayoutTransform="{DynamicResource IconOrientation}"/>
      <Border x:Name="Indicator" Width="4" Height="4" CornerRadius="2" VerticalAlignment="Bottom"
              Margin="0,0,0,-5" Background="{DynamicResource Ink}" IsHitTestVisible="False" Visibility="Collapsed"/>
     </Grid>
@@ -72,20 +75,65 @@
  <Grid x:Name="Stage" UseLayoutRounding="False">
  <Viewbox x:Name="Frame" StretchDirection="DownOnly">
   <StackPanel x:Name="Body" Margin="17,35,17,9">
-   <local:GlassPanel x:Name="Picker" Visibility="Collapsed" Width="384" CornerRadius="21" Padding="14" Margin="0,0,0,10"
+   <local:GlassPanel x:Name="Picker" AutomationProperties.Name="桌面菜单" Visibility="Collapsed" Width="384" CornerRadius="21" Padding="14" Margin="0,0,0,10"
                      HorizontalAlignment="Center" ShadowRadius="12" KeyboardNavigation.DirectionalNavigation="Cycle">
     <StackPanel>
-     <DockPanel Margin="0,0,0,10">
+     <Grid>
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <DockPanel x:Name="PickerHeader" Margin="0,0,0,10">
       <Button x:Name="Cancel" DockPanel.Dock="Right" ToolTip="返回 Dock" Click="TogglePicker" FontFamily="Segoe MDL2 Assets">&#xE711;</Button>
       <StackPanel Orientation="Horizontal">
        <Button x:Name="DesktopTab" ToolTip="桌面项目" Click="ShowDesktopItems" FontWeight="SemiBold">桌面</Button>
        <Button x:Name="AppsTab" ToolTip="搜索应用" Click="ShowPrograms" FontWeight="SemiBold">应用</Button>
       </StackPanel>
      </DockPanel>
-     <local:SearchInput x:Name="SearchBox" AutomationProperties.Name="搜索" ToolTip="搜索" TextChanged="FilterChanged" Margin="0,0,0,8"/>
+     <local:SearchInput Grid.Row="1" x:Name="SearchBox" AutomationProperties.Name="搜索" ToolTip="搜索" TextChanged="FilterChanged" Margin="0,0,0,8"/>
+     </Grid>
      <ListBox x:Name="Results" Background="Transparent" BorderThickness="0" Height="266"
               AutomationProperties.Name="菜单项目" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
               VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.CacheLength="0" KeyboardNavigation.TabNavigation="Once">
+      <ListBox.Resources>
+       <ItemsPanelTemplate x:Key="DesktopGrid"><UniformGrid Columns="7" Rows="4"/></ItemsPanelTemplate>
+       <Style TargetType="ListBoxItem" x:Key="DesktopCell">
+        <Setter Property="Template">
+         <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+           <Border x:Name="Tile" Width="110" CornerRadius="18" Margin="0,3,0,0"
+                   Background="Transparent" HorizontalAlignment="Center" VerticalAlignment="Top">
+            <ContentPresenter/>
+           </Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource Selection}"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Setter.Value>
+        </Setter>
+       </Style>
+       <DataTemplate x:Key="DesktopTile">
+        <Button AutomationProperties.AutomationId="{Binding Id}" AutomationProperties.Name="{Binding Label}"
+                ToolTip="{Binding Label}" Click="ConfirmRow" IsTabStop="False" Padding="0"
+                HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+         <Button.Template>
+          <ControlTemplate TargetType="Button">
+           <Grid Background="Transparent">
+            <Border x:Name="Wash" CornerRadius="18" Background="{DynamicResource Hover}" local:ControlMotion.Fade="0"/>
+            <ContentPresenter/>
+           </Grid>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Wash" Property="local:ControlMotion.Fade" Value="1"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter Property="local:ControlMotion.Size" Value=".94"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Button.Template>
+         <StackPanel Width="102" Margin="0,9,0,7" HorizontalAlignment="Center">
+          <local:MenuArtwork Path="{Binding IconPath}" Symbol="{Binding Symbol}" Width="64" Height="64" HorizontalAlignment="Center"/>
+          <TextBlock Margin="0,6,0,0" MaxHeight="36" LineHeight="18" LineStackingStrategy="BlockLineHeight"
+                     Text="{Binding Label}" TextAlignment="Center" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
+                     FontSize="14" FontWeight="Medium" Foreground="{DynamicResource Ink}"/>
+         </StackPanel>
+        </Button>
+       </DataTemplate>
+      </ListBox.Resources>
       <ListBox.Template>
        <ControlTemplate TargetType="ListBox">
         <ScrollViewer Style="{StaticResource {x:Type ScrollViewer}}" CanContentScroll="True"
@@ -131,35 +179,36 @@
        </DataTemplate>
       </ListBox.ItemTemplate>
      </ListBox>
+     <StackPanel x:Name="PickerPages" Visibility="Collapsed" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,4,0,0">
+      <Button x:Name="PreviousPage" AutomationProperties.Name="上一页" Click="TurnPicker" FontFamily="Segoe MDL2 Assets" FontSize="12">&#xE76B;</Button>
+      <StackPanel x:Name="PageDots" VerticalAlignment="Center" Orientation="Horizontal"/>
+      <Button x:Name="NextPage" AutomationProperties.Name="下一页" Click="TurnPicker" FontFamily="Segoe MDL2 Assets" FontSize="12">&#xE76C;</Button>
+     </StackPanel>
      <TextBlock x:Name="Notice" Opacity=".8" Margin="10,9,0,4" TextWrapping="Wrap" FontSize="12"/>
-     <DockPanel>
+     <DockPanel x:Name="PickerFooter">
       <Button x:Name="Refresh" DockPanel.Dock="Right" ToolTip="刷新" Click="Reload">刷新</Button>
       <Button HorizontalAlignment="Left" ToolTip="显示桌面" Click="RevealDesktop">显示桌面　Win+D</Button>
      </DockPanel>
     </StackPanel>
    </local:GlassPanel>
-   <local:GlassPanel x:Name="Settings" Visibility="Collapsed" Width="372" CornerRadius="22" Padding="18" Margin="0,0,0,10"
+   <local:GlassPanel x:Name="Settings" Visibility="Collapsed" Width="408" CornerRadius="22" Padding="18" Margin="0,0,0,10"
                      HorizontalAlignment="Center" ShadowRadius="12">
     <StackPanel>
 
      <DockPanel Margin="2,0,0,14">
-      <Button DockPanel.Dock="Right" ToolTip="收起控制中心" Click="ToggleSettings" FontFamily="Segoe MDL2 Assets">&#xE711;</Button>
-      <Button x:Name="WindowOptions" DockPanel.Dock="Right" Padding="10,4" Margin="0,0,4,0" Click="WindowOptionsClick">窗口管理</Button>
-      <TextBlock x:Name="PanelTitle" Text="控制中心" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <Button DockPanel.Dock="Right" x:Name="CloseSettings" ToolTip="关闭设置" Click="ToggleSettings" FontFamily="Segoe MDL2 Assets">&#xE711;</Button>
+      <TextBlock x:Name="PanelTitle" Text="iDock 设置" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
      </DockPanel>
-     <StackPanel x:Name="WindowPage" Visibility="Collapsed" Margin="0,0,0,12">
-      <CheckBox x:Name="PreviewWindows" Click="BehaviorChanged" Content="悬停预览窗口"/>
-      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="悬停在应用图标上，预览窗口。点击缩略图可恢复最小化的窗口。"/>
-      <Border Height="1" Background="{DynamicResource Hover}" Margin="6,0,6,9"/>
-      <CheckBox x:Name="SwitchApps" Click="BehaviorChanged" Content="Alt + Tab　应用切换"/>
-      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="轻按切回上一个应用。按住 Alt 浏览，用 ↑ ↓ 选择同一应用的窗口。"/>
-      <CheckBox x:Name="OverviewWindows" Click="BehaviorChanged" Content="Win + Tab　窗口总览"/>
-      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="在各显示器上查看、切换和关闭窗口。按 Esc 退出。"/>
-      <CheckBox x:Name="StageWindows" Click="BehaviorChanged" Content="台前调度"/>
-      <TextBlock Margin="6,2,6,10" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="推到左侧边缘查看最近的应用组。Dock 停靠在左侧时改用右侧。"/>
-      <TextBlock Margin="6,4,6,4" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="快捷键仅在替换任务栏时生效。全屏应用保留系统快捷键。"/>
-     </StackPanel>
+     <UniformGrid Columns="4" Margin="0,0,0,6">
+      <Button Click="JumpSection" Tag="BasicSettings">外观</Button>
+      <Button x:Name="WindowOptions" Click="JumpSection" Tag="WindowPage">窗口管理</Button>
+      <Button x:Name="Behavior" Click="JumpSection" Tag="BehaviorPage">交互</Button>
+      <Button x:Name="Customize" Click="JumpSection" Tag="Details">更多设置</Button>
+     </UniformGrid>
+     <ScrollViewer x:Name="SettingsScroll" MaxHeight="432" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+      <StackPanel>
      <StackPanel x:Name="BasicSettings">
+      <TextBlock Margin="6,12,6,10" FontSize="15" FontWeight="SemiBold" Text="外观与启动"/>
      <Grid Margin="0,0,0,12">
       <Grid.ColumnDefinitions>
        <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
@@ -199,7 +248,7 @@
               Minimum="0" Maximum="100" TickFrequency="1" ValueChanged="SlideRound"/>
      </DockPanel>
      <Grid Height="45">
-     <DockPanel x:Name="ToneOptions" Margin="6,0,6,10" Visibility="Collapsed">
+     <DockPanel x:Name="ToneOptions" Margin="6,0,6,10">
       <TextBlock Text="面板配色" VerticalAlignment="Center" Margin="0,0,12,0"/>
       <Grid>
        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -222,11 +271,26 @@
      <CheckBox x:Name="StartAtLogin" Checked="StartAtLoginChanged" Unchecked="StartAtLoginChanged" Content="开机自启动" AutomationProperties.Name="开机自启动"/>
      <TextBlock x:Name="Explanation" FontSize="12" Opacity=".82" TextWrapping="Wrap" Margin="6,5,6,11"/>
      </StackPanel>
-     <StackPanel x:Name="BehaviorPage" Visibility="Collapsed" Margin="0,0,0,10">
-      <TextBlock Margin="6,2,6,6" FontWeight="SemiBold" Text="程序坞"/>
+     <StackPanel x:Name="WindowPage" Margin="0,0,0,12">
+      <TextBlock Margin="6,12,6,10" FontSize="15" FontWeight="SemiBold" Text="窗口管理"/>
+      <CheckBox x:Name="PreviewWindows" Click="BehaviorChanged" Content="悬停预览窗口"/>
+      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="悬停在应用图标上，预览窗口。点击缩略图可恢复最小化的窗口。"/>
+      <Border Height="1" Background="{DynamicResource Hover}" Margin="6,0,6,9"/>
+      <CheckBox x:Name="SwitchApps" Click="BehaviorChanged" Content="Alt + Tab　应用切换"/>
+      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="轻按切回上一个应用。按住 Alt 浏览，用 ↑ ↓ 选择同一应用的窗口。"/>
+      <CheckBox x:Name="OverviewWindows" Click="BehaviorChanged" Content="Win + Tab　窗口总览"/>
+      <TextBlock Margin="6,2,6,12" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="在各显示器上查看、切换和关闭窗口。按 Esc 退出。"/>
+      <CheckBox x:Name="StageWindows" Click="BehaviorChanged" Content="台前调度"/>
+      <TextBlock Margin="6,2,6,10" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="推到左侧边缘查看最近的应用组。Dock 停靠在左侧时改用右侧。"/>
+      <TextBlock Margin="6,4,6,4" FontSize="12" Opacity=".8" TextWrapping="Wrap" Text="快捷键仅在替换任务栏时生效。全屏应用保留系统快捷键。"/>
+     </StackPanel>
+     <StackPanel x:Name="BehaviorPage" Margin="0,0,0,10">
+      <TextBlock Margin="6,12,6,10" FontSize="15" FontWeight="SemiBold" Text="交互"/>
+      <TextBlock Margin="6,2,6,6" FontWeight="SemiBold" Text="自动隐藏与全屏"/>
       <CheckBox x:Name="AutoDock" Click="BehaviorChanged" Content="桌面上自动隐藏 Dock"/>
       <CheckBox x:Name="MaximizeHide" Click="BehaviorChanged" Content="最大化时隐藏菜单栏" ToolTip="最大化时 Dock 自动收起，此选项只控制菜单栏"/>
       <CheckBox x:Name="AllowFullscreen" Click="BehaviorChanged" Content="全屏时允许使用 Dock 和菜单栏" ToolTip="关闭时，全屏应用独占屏幕边缘。最大化窗口不受影响。"/>
+      <TextBlock Margin="6,14,6,6" FontWeight="SemiBold" Text="程序坞"/>
       <CheckBox x:Name="RunningDots" Click="BehaviorChanged" Content="显示运行指示点"/>
       <CheckBox x:Name="Recents" Click="BehaviorChanged" Content="保留最近使用的应用"/>
       <CheckBox x:Name="WindowsMode" Click="BehaviorChanged" Content="使用 Windows 点击方式"/>
@@ -241,7 +305,8 @@
       </UniformGrid>
       <TextBlock x:Name="MenuHelp" FontSize="12" Opacity=".8" TextWrapping="Wrap" Margin="6,10,6,5"/>
      </StackPanel>
-     <StackPanel x:Name="Details" Visibility="Collapsed">
+     <StackPanel x:Name="Details">
+      <TextBlock Margin="6,12,6,10" FontSize="15" FontWeight="SemiBold" Text="间距与动效"/>
       <DockPanel Margin="6,3,6,16">
        <TextBlock Text="图标间距" VerticalAlignment="Center"/>
        <TextBlock x:Name="GapValue" Width="42" DockPanel.Dock="Right" TextAlignment="Right" VerticalAlignment="Center"/>
@@ -276,11 +341,11 @@
       <Button x:Name="Defaults" ToolTip="重置外观及快捷入口，保留固定项" HorizontalAlignment="Left" Margin="0,14,0,10"
               Background="{DynamicResource Hover}" Click="RestoreLook">恢复默认外观</Button>
      </StackPanel>
+      </StackPanel>
+     </ScrollViewer>
      <Border Height="1" Background="{DynamicResource Hover}"/>
      <DockPanel Margin="0,9,0,-2">
       <Button x:Name="Quit" DockPanel.Dock="Right" ToolTip="退出 iDock" Click="ExitDock">退出 iDock</Button>
-      <Button x:Name="Behavior" DockPanel.Dock="Left" Padding="8,7" ToolTip="交互设置" Click="BehaviorOptions">交互</Button>
-      <Button x:Name="Customize" DockPanel.Dock="Left" Padding="8,7" ToolTip="更多自定义" Click="MoreOptions">更多自定义</Button>
       <Button x:Name="ShowTray" Padding="8,7" ToolTip="系统托盘" Click="OpenTray" HorizontalAlignment="Left">系统托盘</Button>
      </DockPanel>
     </StackPanel>
@@ -308,7 +373,10 @@
       <Button x:Name="TaskView" Style="{StaticResource IconButton}" ToolTip="任务视图" Click="ViewTasks">
        <Viewbox Margin="6"><Path Stroke="{DynamicResource Ink}" StrokeThickness="2.6" StrokeLineJoin="Round" Data="M1,1 H26 V20 H1 Z M9,20 V27 H34 V8 H26"/></Viewbox>
       </Button>
-      <Grid Width="14" IsHitTestVisible="False" Focusable="False">
+      <Grid x:Name="SizeGrip" Width="14" Background="Transparent" Focusable="False"
+            Cursor="SizeNS" ToolTip="向屏幕内拖动放大，向外拖动缩小 · 双击恢复默认大小"
+            MouseLeftButtonDown="StartGrip" MouseMove="MoveGrip" MouseLeftButtonUp="EndGrip"
+            LostMouseCapture="GripLost" MouseEnter="GripEnter" MouseLeave="GripLeave">
        <Grid.RenderTransform><TranslateTransform x:Name="DividerRest"/></Grid.RenderTransform>
        <Border x:Name="Divider" Style="{StaticResource SectionRule}">
         <Border.RenderTransform>
@@ -354,7 +422,7 @@
     </local:GlassPanel>
     <local:GlassPanel x:Name="Dot" Grid.Column="1" CornerRadius="21" Margin="12,0,0,0" ShadowRadius="12">
      <Grid>
-      <Button x:Name="ControlCenter" ToolTip="控制中心" Style="{StaticResource IconButton}" Click="ToggleSettings">
+      <Button x:Name="ControlCenter" ToolTip="控制中心" Style="{StaticResource IconButton}" Click="OpenCenter">
        <Viewbox Stretch="Uniform" Width="{Binding Width, ElementName=Start}">
         <Canvas Width="48" Height="48">
          <Rectangle Canvas.Left="8" Canvas.Top="11" Width="32" Height="10" RadiusX="5" RadiusY="5" Fill="{DynamicResource Ink}"/>

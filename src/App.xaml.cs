@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
 
@@ -8,9 +7,6 @@ public partial class App : Application
 {
     private Mutex? instance;
     private DesktopHost? desktop;
-
-    [DllImport("user32", CharSet=CharSet.Unicode)]
-    private static extern nint FindWindow(string className,string? title);
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -35,7 +31,7 @@ public partial class App : Application
             Timing.Mark("software-composition",(long)System.Windows.Media.RenderOptions.ProcessRenderMode);
             // A login shortcut may run while Explorer is still creating its taskbar.
             // Normal launches pay no delay. Keep the existing fail-safe if the shell never arrives.
-            if (!preview && FindWindow("Shell_TrayWnd",null)==0)
+            if (!preview)
             {
                 var end=Environment.TickCount64+10000;
                 var trays=new ExplorerTrays();

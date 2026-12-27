@@ -53,6 +53,17 @@ internal partial class BarPanel
         Rows.Children.Add(grid);
         Rows.Children.Add(status);
         var service=host.Notifications;
+        if (service==null && TrayItems.NeedsOverflow)
+        {
+            var show=Row("\uE70E","显示 Windows 隐藏图标",async () =>
+            {
+                bool opened=await Task.Run(TrayItems.OpenOverflow);
+                if (token.IsCancellationRequested) return;
+                if (opened) ExitPanel();
+                else status.Text="请从 Windows 任务栏展开隐藏图标，再重新打开托盘。";
+            },"首次展开后，iDock 可读取隐藏的图标");
+            Rows.Children.Add(show);
+        }
         List<TrayItems.Entry> fallback=[];
         var changes=new TrayItems.Changes();
         HashSet<string>? covered=null;

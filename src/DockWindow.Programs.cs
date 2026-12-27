@@ -120,14 +120,17 @@ public partial class DockWindow
 
     private Row[] ProgramRows(ProgramList list)
     {
-            var entries = list.Items.Where(x => !shortcuts.Any(s => s.Target == x.Target &&
+            var entries = list.Items.Where(x =>
+                !x.Path.Equals(@"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",StringComparison.OrdinalIgnoreCase) &&
+                !x.Path.Equals(@"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",StringComparison.OrdinalIgnoreCase) &&
+                !shortcuts.Any(s => s.Target == x.Target &&
                 s.Label.Equals(x.Name, StringComparison.OrdinalIgnoreCase))).ToArray();
             var repeated = entries.Select(x => x.Name).Concat(shortcuts.Select(s => s.Label))
                 .GroupBy(name => name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1)
                 .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             return shortcuts.Concat(entries.Select((entry, i) =>
             {
-                string label = repeated.Contains(entry.Name)
+                string label = repeated.Contains(entry.Name) && !RegisteredApps.IsEntry(entry.Path)
                     ? $"{i + 1} · {entry.Name} · {Path.GetFileName(Path.GetDirectoryName(entry.Path))} · {Path.GetFileNameWithoutExtension(entry.Target.FileName)}"
                     : entry.Name;
                 return new Row($"Program{i}", label, entry.Target, null, entry);
@@ -160,6 +163,16 @@ public partial class DockWindow
         var visible = term.Length == 0 ? rows :
             rows.Where(x => x.Label.Contains(term, StringComparison.CurrentCultureIgnoreCase)).ToArray();
         int index = previous == null ? -1 : Array.IndexOf(visible, previous);
+        if (desktopPanel!=null)
+        {
+            filtered=visible;
+            int selected=Math.Max(0,index);
+            TurnPage(selected/PageSize,selected%PageSize,true);
+            Notice.Text=visible.Length==0 ? (status.StartsWith("正在") ? status :
+                term.Length!=0 ? "没有匹配的项目" : host?.Preview==true ? "预览模式不读取桌面，请切换到应用" : "桌面上没有可显示的项目") :
+                $"{visible.Length} 项  ·  {(visible.Length>PageSize ? "滚轮翻页  ·  " : "")}Enter 打开";
+            return;
+        }
         Results.ItemsSource = visible;
         Results.SelectedIndex = visible.Length == 0 ? -1 : Math.Max(0, index);
         if (Results.SelectedIndex > 0) Results.ScrollIntoView(Results.SelectedItem);
@@ -205,6 +218,7 @@ public partial class DockWindow
     {
         if (row.Id == "ShowDesktop") SystemAction(ShellKey.Desktop);
         else if (row.DesktopPath != null) Report(ShellCommands.Open(row.DesktopPath));
+        else if (row.Target is { } target && RegisteredApps.IsEntry(target.FileName)) Report(ShellCommands.Open(target.FileName));
         else if (row.Target != null) Open(row.Shortcut ?? Launchpad, row.Target);
     }
 }

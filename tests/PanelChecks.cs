@@ -61,10 +61,18 @@ internal static class PanelChecks
         foreach (var (button, name) in new[] { (bar.Center,"center"),(bar.Clock,"calendar"),(bar.Volume,"sound"),(bar.Desktop,"desktop") })
         {
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (button==bar.Desktop)
+            {
+                dock.UpdateLayout();
+                Check(dock.Picker.IsVisible && dock.DesktopTab.IsVisible && bar.Panel==null,"desktop opens shared picker");
+                dock.Cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(!dock.Picker.IsVisible,"dismiss desktop picker");
+                continue;
+            }
             var panel = bar.Panel!;
             Render(panel);
             Check(panel.IsVisible && panel.Rows.Children.Count > 0 && panel.Anchor == button, "anchored " + name);
-            if (button != bar.Desktop) capture(panel.Scene, name);
+            capture(panel.Scene, name);
             panel.Dismiss.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(bar.Panel == null, "dismiss " + name);
         }

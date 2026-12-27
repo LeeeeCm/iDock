@@ -101,9 +101,63 @@ internal sealed class NativeTaskbarMode
     }
 }
 
-// Recreating an AppBar wakes Explorer's primary and secondary auto-hide bars.
-// Change only the top inset of each work area, for this session only. Keep
-// the other three edges intact, including reservations made by other apps.
+// One persistent shell registration per display. Explorer can now include
+// the menu in its own work-area recalculations, even when no window moves.
+// Keep the visual menu separate so hiding it for fullscreen never reallocates.
+internal sealed class MenuAppBar : IDisposable
+{
+    private const int Callback=0x8000+201;
+    private readonly HwndSource source;
+    private readonly Action changed;
+    private bool registered;
+    internal PixelRect Bounds { get; }
+    internal int Height { get; }
+
+    internal MenuAppBar(Display screen,Action changed)
+    {
+        this.changed=changed;
+        Bounds=screen.Bounds;
+        Height=AppBars.MenuHeight(screen);
+        source=new HwndSource(new HwndSourceParameters("iDock menu space")
+        {
+            WindowStyle=unchecked((int)0x80000000),ExtendedWindowStyle=0x08000080,
+            PositionX=Bounds.Left,PositionY=Bounds.Top,Width=Bounds.Width,Height=Height
+        });
+        source.AddHook(Receive);
+    }
+
+    private nint Receive(nint hwnd,int msg,nint w,nint l,ref bool handled)
+    {
+        if (registered && msg==Callback && w==1) changed(); // ABN_POSCHANGED
+        return 0;
+    }
+
+    internal bool Register()
+    {
+        var data=new AppBars.Data(source.Handle) { Callback=Callback,Edge=1 };
+        registered=AppBars.Message(0,ref data)!=0;
+        if (!registered) return false;
+        data.Box=Bounds with { Bottom=Bounds.Top+Height };
+        if (AppBars.Message(2,ref data)==0 || data.Box.Top!=Bounds.Top) return false;
+        data.Box.Bottom=Bounds.Top+Height;
+        if (AppBars.Message(3,ref data)==0 || data.Box.Top!=Bounds.Top || data.Box.Height!=Height) return false;
+        return Display.SetWindowPos(source.Handle,0,data.Box.Left,data.Box.Top,data.Box.Width,data.Box.Height,0x14);
+    }
+
+    public void Dispose()
+    {
+        if (registered)
+        {
+            registered=false;
+            var data=new AppBars.Data(source.Handle);
+            AppBars.Message(1,ref data);
+        }
+        source.Dispose();
+    }
+}
+
+// Keep a guarded fallback for shells which do not honor appbar registration
+// and explicit work-area resets by third-party applications.
 internal sealed class MenuReservations : IDisposable
 {
     [DllImport("user32")] private static extern nint GetShellWindow();
@@ -116,6 +170,53 @@ internal sealed class MenuReservations : IDisposable
 
     internal readonly record struct Claim(int Before,int Applied);
     private readonly Dictionary<string,Claim> active=[];
+    private readonly Dictionary<string,MenuAppBar> bars=[];
+    private readonly Dictionary<string,(PixelRect,int)> declined=[];
+    // A quick off/on reversal changes the work area immediately but must
+    // not repeatedly remove/recreate the shell registrations. Each such
+    // operation starts Explorer's taskbar show animation on all displays.
+    private readonly DispatcherTimer releaseBars=new() { Interval=TimeSpan.FromSeconds(2) };
+
+
+    private void RegisterBars(Display[] screens)
+    {
+        foreach (var (device,bar) in bars.ToArray())
+        {
+            if ((enabled || releaseBars.IsEnabled) && screens.Any(d=>d.Device==device && d.Bounds==bar.Bounds && AppBars.MenuHeight(d)==bar.Height)) continue;
+            bars.Remove(device);
+            bar.Dispose();
+        }
+        if (!enabled) { declined.Clear(); return; }
+        foreach (var screen in screens)
+        {
+            if (bars.ContainsKey(screen.Device) || declined.TryGetValue(screen.Device,out var failure) && failure==(screen.Bounds,AppBars.MenuHeight(screen)) ||
+                screen.Work.Top!=screen.Bounds.Top) continue;
+            var bar=new MenuAppBar(screen,CheckAfterTrayChange);
+            if (bar.Register()) bars.Add(screen.Device,bar);
+            else
+            {
+                bar.Dispose();
+                declined[screen.Device]=(screen.Bounds,AppBars.MenuHeight(screen));
+            }
+        }
+    }
+
+    // Some shell clients undo SPI_SETWORKAREA from their settings callback.
+    // Keep the first repair synchronous, then wait for a quiet interval on
+    // only the affected monitor. Heartbeats must not extend that interval.
+    private readonly Dictionary<string,long> lastRepair=[];
+    private readonly Dictionary<string,long> pending=[];
+    private readonly DispatcherTimer retry=new() { Interval=TimeSpan.FromMilliseconds(100) };
+
+    private bool WaitForQuiet(string device,long now,bool broadcast)
+    {
+        if (!lastRepair.TryGetValue(device,out var last) || now-last>=4000) return false;
+        if (!pending.TryGetValue(device,out long due) || broadcast)
+            pending[device]=due=now+600;
+        if (now>=due) return false;
+        if (!retry.IsEnabled) retry.Start();
+        return true;
+    }
 
     private static bool Set(Display screen,PixelRect work)
     {
@@ -168,6 +269,16 @@ internal sealed class MenuReservations : IDisposable
     {
         this.trayShown=trayShown;
         listener.AddHook(Receive);
+        releaseBars.Tick+=(_,_) =>
+        {
+            releaseBars.Stop();
+            if (!disposed && !enabled) Update(false);
+        };
+        retry.Tick+=(_,_) =>
+        {
+            retry.Stop();
+            if (enabled && !disposed) Update(true);
+        };
         settle.Tick+=(_,_) =>
         {
             settle.Stop();
@@ -188,25 +299,44 @@ internal sealed class MenuReservations : IDisposable
     {
         if (enabled && !updating && !disposed &&
             (message is 0x007e or 0x02e0 || message==0x001a && (w==0 || w==0x2f) ||
-             message==0x0218 && w is 6 or 7 or 18)) Update(true);
+             message==0x0218 && w is 6 or 7 or 18)) Update(true,message==0x001a);
         return 0;
     }
 
-    internal bool Update(bool reserve)
+    internal bool Update(bool reserve,bool broadcast=false)
     {
         if (disposed || updating) return true;
+        bool wasEnabled=enabled;
+        if (reserve) releaseBars.Stop();
+        else if (enabled && bars.Count!=0) releaseBars.Start();
         enabled=reserve;
         if (!enabled)
         {
             settle.Stop();
+            retry.Stop();
+            lastRepair.Clear();
+            pending.Clear();
             deferredSince=null;
         }
-        if (!enabled && active.Count==0) return true;
+        if (!enabled && active.Count==0 && bars.Count==0) return true;
         updating=true;
         try
         {
             var screens=Display.All();
             if (screens.Length==0) return false;
+            foreach (var device in active.Keys.Where(key=>!screens.Any(d=>d.Device==key)).ToArray())
+            {
+                active.Remove(device);
+                pending.Remove(device);
+                lastRepair.Remove(device);
+                declined.Remove(device);
+            }
+            if (!enabled || bars.Count!=screens.Length || screens.Any(d=>!bars.TryGetValue(d.Device,out var bar) ||
+                bar.Bounds!=d.Bounds || bar.Height!=AppBars.MenuHeight(d)))
+            {
+                RegisterBars(screens);
+                screens=Display.All();
+            }
             bool changed=false,ok=true,deferred=false;
             long now=Environment.TickCount64;
             // Even a constant stream of events must allow a bounded retry.
@@ -214,23 +344,33 @@ internal sealed class MenuReservations : IDisposable
             foreach (var screen in screens)
             {
                 bool owned=active.TryGetValue(screen.Device,out var claim);
+                if (bars.ContainsKey(screen.Device) && screen.Work.Top<=screen.Bounds.Top+AppBars.MenuHeight(screen))
+                {
+                    owned=true;
+                    claim=new Claim(0,AppBars.MenuHeight(screen));
+                }
                 var (top,next)=Plan(screen,owned ? claim : null,enabled);
                 if (top!=screen.Work.Top)
                 {
                     // Writing SPI_SETWORKAREA inside an Explorer show animation
                     // can restart it on both displays. Only defer reassertions,
                     // never the user's enable/disable or DPI changes.
-                    if (canDefer && owned && enabled && next?.Applied==claim.Applied && (settle.IsEnabled || trayShown()))
+                    bool repair=wasEnabled && owned && enabled && next?.Applied==claim.Applied;
+                    if (canDefer && repair && (settle.IsEnabled || trayShown()))
                     {
                         deferred=true;
                         if (!settle.IsEnabled) settle.Start();
                         continue;
                     }
+                    if (repair && WaitForQuiet(screen.Device,now,broadcast)) continue;
                     if (!Set(screen,screen.Work with { Top=top })) { ok=false; continue; }
+                    if (repair) lastRepair[screen.Device]=now;
+                    else lastRepair.Remove(screen.Device);
                     changed=true;
                 }
+                pending.Remove(screen.Device);
                 if (next is { } entry) active[screen.Device]=entry;
-                else active.Remove(screen.Device);
+                else { active.Remove(screen.Device); lastRepair.Remove(screen.Device); }
             }
             deferredSince=deferred ? deferredSince??now : null;
             if (changed) RefreshDesktop();
@@ -255,8 +395,11 @@ internal sealed class MenuReservations : IDisposable
     public void Dispose()
     {
         if (disposed) return;
+        enabled=false;
+        releaseBars.Stop();
         Update(false);
         disposed=true;
+        foreach (var bar in bars.Values) bar.Dispose();
         listener.Dispose();
     }
 }
@@ -277,6 +420,14 @@ internal sealed partial class NativeWindows
             Math.Abs(frame.Left-old.Left)<=tolerance && Math.Abs(frame.Right-old.Right)<=tolerance;
     }
 
+    // DWM may still report the old frame after USER32 has already moved
+    // the window. Applying the old delta to the new rectangle doubles it.
+    internal static bool FrameCurrent(Display screen,PixelRect frame,PixelRect box)
+    {
+        int shadow=screen.Px(16);
+        return Math.Abs(frame.Top-box.Top)<=shadow && Math.Abs(frame.Bottom-box.Bottom)<=shadow;
+    }
+
     internal static void FitMaximized(Display screen,PixelRect work)
     {
         EnumWindows((h,state)=>
@@ -285,7 +436,7 @@ internal sealed partial class NativeWindows
                 (GetStyle(h,-16)&0x00c00000)==0 || MonitorFromWindow(h,0)!=screen.Handle ||
                 DwmGetWindowAttribute(h,14,out int cloaked,4)!=0 || cloaked!=0 ||
                 Frame(h,9,out var frame,16)!=0 || !Display.GetWindowRect(h,out var box)) return true;
-            if (!NeedsFit(screen,work,frame)) return true;
+            if (!NeedsFit(screen,work,frame) || !FrameCurrent(screen,frame,box)) return true;
             int dy=work.Top-frame.Top;
             if (dy!=0 && IsZoomed(h) && box.Height>dy)
                 Display.SetWindowPos(h,0,box.Left,box.Top+dy,box.Width,box.Height-dy,0x4214);
