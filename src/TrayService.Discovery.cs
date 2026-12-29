@@ -37,19 +37,7 @@ internal sealed partial class TrayService
                 if (row?.GetValue("UID") is not int uid || row.GetValue("ExecutablePath") is not string path ||
                     row.GetValue("InitialTooltip") is not string tip || string.IsNullOrWhiteSpace(tip) ||
                     !entries.Any(e=>e.Name==tip || e.Name.StartsWith(tip+" ",StringComparison.Ordinal))) continue;
-                if (path.StartsWith('{') && path.IndexOf('}') is int end && end>0)
-                {
-                    var folder=path[..(end+1)].ToUpperInvariant() switch
-                    {
-                        "{6D809377-6AF0-444B-8957-A3773F02200E}"=>Environment.SpecialFolder.ProgramFiles,
-                        "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}"=>Environment.SpecialFolder.ProgramFilesX86,
-                        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}"=>Environment.SpecialFolder.System,
-                        "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"=>Environment.SpecialFolder.LocalApplicationData,
-                        _=>(Environment.SpecialFolder?)null
-                    };
-                    if (folder==null) continue;
-                    path=Environment.GetFolderPath(folder.Value)+path[(end+1)..];
-                }
+                path=ExpandTrayPath(path);
                 if (!Path.IsPathFullyQualified(path)) continue;
                 if (!candidates.TryGetValue(path,out var ids)) candidates[path]=ids=[];
                 ids.Add((uint)uid);
@@ -87,5 +75,23 @@ internal sealed partial class TrayService
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException or
             ArgumentException or System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    }
+
+    internal static string ExpandTrayPath(string path)
+    {
+        if (path.StartsWith('{') && path.IndexOf('}') is int end && end>0)
+        {
+            var folder=path[..(end+1)].ToUpperInvariant() switch
+            {
+                "{6D809377-6AF0-444B-8957-A3773F02200E}"=>Environment.SpecialFolder.ProgramFiles,
+                "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}"=>Environment.SpecialFolder.ProgramFilesX86,
+                "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}"=>Environment.SpecialFolder.System,
+                "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}"=>Environment.SpecialFolder.LocalApplicationData,
+                _=>(Environment.SpecialFolder?)null
+            };
+            if (folder==null) return "";
+            path=Environment.GetFolderPath(folder.Value)+path[(end+1)..];
+        }
+        return path;
     }
 }

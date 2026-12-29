@@ -9,6 +9,41 @@ internal sealed partial class TrayService
     [DllImport("user32")] private static extern bool AllowSetForegroundWindow(int processId);
 
     internal sealed record Item(string Key,string Name,string Initial,BitmapSource? Image,bool Hidden,Target Target);
+    private sealed record ContextIcon(Item Item,PixelRect Rect,long Until);
+    private ContextIcon? contextIcon;
+
+    internal void PrepareContext(Item? item,PixelRect rect)
+    {
+        lock(gate)
+            contextIcon=item==null ? null : new(item,rect,Environment.TickCount64+1800);
+    }
+
+    // Shell_NotifyIconGetRect asks the taskbar for two packed pairs, size
+    // followed by origin. Answer only for the verified icon being opened.
+    private bool ContextRect(nint sender,Packet packet,out nint result)
+    {
+        result=0;
+        if (packet.Length!=40 || Marshal.ReadInt32(packet.Data)!=0x34753423 ||
+            Marshal.ReadInt32(packet.Data,8)!=32) return false;
+        int part=Marshal.ReadInt32(packet.Data,4);
+        if (part is not (1 or 2)) return false;
+        nint owner=Marshal.ReadInt32(packet.Data,16);
+        uint id=(uint)Marshal.ReadInt32(packet.Data,20);
+        var guid=Marshal.PtrToStructure<Guid>(packet.Data+24);
+        if (owner!=sender) return false;
+        string key=guid==Guid.Empty ? $"{owner}:{id}" : guid.ToString("N");
+        lock(gate)
+        {
+            if (contextIcon is not { } active || Environment.TickCount64>=active.Until ||
+                !items.TryGetValue(key,out var current) || current.Hidden || current.Key!=active.Item.Key ||
+                current.Target!=active.Item.Target || !current.Target.Alive) return false;
+            var r=active.Rect;
+            if (r.Left is <short.MinValue or >short.MaxValue || r.Top is <short.MinValue or >short.MaxValue)
+                return false;
+            result=part==1 ? (ushort)r.Left | (r.Top<<16) : (ushort)r.Width | (r.Height<<16);
+            return true;
+        }
+    }
     internal readonly record struct Target(nint Owner,int Pid,uint Thread,uint Id,uint Callback,int Version)
     {
         internal bool Alive => WindowTarget.GetWindowThreadProcessId(Owner,out int pid)==Thread && pid==Pid;

@@ -29,6 +29,9 @@ internal static class TrayInteractionChecks
         public nint Balloon;
     }
     [DllImport("shell32",CharSet=CharSet.Unicode)] private static extern bool Shell_NotifyIcon(uint cmd,ref IconData item);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Identifier { public int Size; public nint Owner; public uint Id; public Guid Guid; }
+    [DllImport("shell32")] private static extern int Shell_NotifyIconGetRect(ref Identifier item,out PixelRect rect);
     [DllImport("user32")] private static extern nint LoadIcon(nint module,nint id);
     [DllImport("user32")] private static extern bool SetCursorPos(int x,int y);
     [DllImport("user32")] private static extern bool SetForegroundWindow(nint hwnd);
@@ -124,6 +127,9 @@ internal static class TrayInteractionChecks
             if (l==(modern ? 0x7b : 0x205) && EdgeBehavior.GetCursorPos(out var pos))
             {
                 Console.WriteLine("right");
+                var query=new Identifier { Size=Marshal.SizeOf<Identifier>(),Owner=h,Id=data.Id };
+                if (Shell_NotifyIconGetRect(ref query,out var icon)>=0)
+                    Console.WriteLine($"anchor={icon.Left+icon.Width/2},{icon.Top+icon.Height/2}");
                 var menuOwner=popup?.Handle ?? h;
                 SetForegroundWindow(menuOwner);
                 var menu=CreatePopupMenu();
@@ -132,7 +138,7 @@ internal static class TrayInteractionChecks
                 var timer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(3500) };
                 timer.Tick+=(_,_)=>{timer.Stop();EndMenu();};
                 timer.Start();
-                uint command=TrackPopupMenu(menu,0x102,pos.X,pos.Y,0,menuOwner,0);
+                uint command=TrackPopupMenu(menu,0x102,pos.X-420,pos.Y+220,0,menuOwner,0);
                 timer.Stop();
                 DestroyMenu(menu);
                 if (command==1)
@@ -183,8 +189,47 @@ internal static class TrayInteractionChecks
         bar.Panel.Close();
     }
 
+    internal static void Panels()
+    {
+        var aligned=new PixelRect(1300,134,1620,665);
+        if (TrayMenuSkin.Anchor(aligned,new(1448,104,1473,129),new(0,31,1920,1080))!=aligned)
+            throw new Exception("A menu centered below its icon must not jump to a corner");
+        if (!TrayMenuSkin.PanelStyle("UnregisteredPopup",0x96000000,0x200088) ||
+            !TrayMenuSkin.PanelStyle("AnotherToolkit",0x96000000,0x80) ||
+            TrayMenuSkin.PanelStyle("tooltips_class32",0x96000000,0x88) ||
+            TrayMenuSkin.PanelStyle("Notification",0x96000000,0x08000088) ||
+            TrayMenuSkin.PanelStyle("Main",0x14cf0000,0x40118) ||
+            TrayMenuSkin.PanelStyle("Main",0x14c80000,0x40110) ||
+            TrayMenuSkin.PanelStyle("Browser",0x96cf0000,0x200088) ||
+            TrayMenuSkin.PanelStyle("#32768",0x96000000,0x200088))
+            throw new Exception("Tray panels must exclude normal windows and native menus");
+        var work=new PixelRect(0,31,1920,1080);
+        var ego=new PixelRect(53,907,240,1116);
+        var cc=new PixelRect(1133,312,1753,1072);
+        if (TrayMenuSkin.Anchor(ego,new(1447,104,1472,129),work)!=new PixelRect(1459,116,1646,325) ||
+            TrayMenuSkin.Anchor(cc,new(1509,158,1534,183),work)!=new PixelRect(901,170,1521,930) ||
+            TrayMenuSkin.Anchor(cc,new(-172,940,-147,965),new(-1920,-41,0,1000))!=new PixelRect(-780,192,-160,952))
+            throw new Exception("Tray panel did not follow the clicked display");
+        var clip=new PixelRect(300,229,620,760);
+        var target=new PixelRect(1509,158,1534,183);
+        var placed=TrayMenuSkin.Anchor(cc,target,work,clip);
+        if (!TrayMenuSkin.PanelStyle("UnregisteredHost",0x14c80000,0x40118,true) ||
+            TrayMenuSkin.PanelStyle("UnregisteredHost",0x14c80000,0x40118,false) ||
+            TrayMenuSkin.PanelStyle("#32770",0x14c80000,0x40118,true) ||
+            placed!=new PixelRect(1221,-59,1841,701) ||
+            TrayMenuSkin.Anchor(placed,target,work,clip)!=placed)
+            throw new Exception("Visible tray region must anchor without resizing the host or drifting");
+        var resized=new PixelRect(-874,-98,-99,852);
+        var newRegion=new PixelRect(300,97,620,760);
+        if (TrayMenuSkin.Anchor(resized,new(-586,119,-561,144),new(-1920,-41,0,1000),newRegion)
+            !=new PixelRect(-874,34,-99,984))
+            throw new Exception("DPI transition left the anchor inside the panel instead of at its edge");
+        Console.WriteLine("PASS generic tray panel styles, negative display coordinates and visible regions");
+    }
+
     private static void ContextRoutes()
     {
+        Panels();
         var source=new TrayItems([]);
         var live=new TrayService.Item("live","Test","Test",null,false,new(1,2,3,4,0x8001,4));
         int calls=0;
@@ -376,12 +421,19 @@ internal static class TrayInteractionChecks
             x=(int)center.X; y=(int)center.Y;
             SetCursorPos(x,y);
             Pump(65);
-            void Context()=>target.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
-                Environment.TickCount,System.Windows.Input.MouseButton.Right){ RoutedEvent=UIElement.PreviewMouseRightButtonUpEvent });
+            void Context()
+            {
+                SetCursorPos(x,y);
+                Pump(45);
+                target.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,
+                    Environment.TickCount,System.Windows.Input.MouseButton.Right){ RoutedEvent=UIElement.PreviewMouseRightButtonUpEvent });
+            }
             Context();
             Pump(580);
             if (TrayItems.NativeVisible) throw new Exception("Native overflow surfaced");
             if (!signals.Contains("right")) throw new Exception("No native right click");
+            if (replace && !signals.Contains($"anchor={x},{y}"))
+                throw new Exception("Application got a stale shell rectangle before creating its first menu");
             if (bar.Panel!=openedPanel || !openedPanel.IsVisible || !openedPanel.IsHitTestVisible)
                 throw new Exception("Tray disappeared while opening an application menu");
             Console.WriteLine($"PASS native right, menu overlays={TrayMenuSkin.Attached}");
@@ -407,6 +459,14 @@ internal static class TrayInteractionChecks
             if (popup==0 || SendMessageTimeout(popup,0x1e1,0,0,0x22,40,out var menu)==0 ||
                 !GetMenuItemRect(0,menu,0,out var entry)) throw new Exception("Fixture popup missing");
             Console.WriteLine($"Fixture popup first row={entry} pointer={x},{y}");
+            if (x<entry.Left-20 || x>entry.Right+20 || y<entry.Top-64 || y>entry.Bottom+64) throw new Exception("Detached tray menu");
+            if (Environment.GetEnvironmentVariable("IDOCK_TEST_CAPTURE_TRAY")=="1")
+            {
+                var skin=app.Windows.OfType<Window>().Single(w=>w.IsVisible && w.IsHitTestVisible==false &&
+                    new WindowInteropHelper(w).Handle!=0 && Display.GetWindowRect(new WindowInteropHelper(w).Handle,out var bounds) &&
+                    bounds.Covers(entry) && bounds.Width<entry.Width+40);
+                Checks.Capture((FrameworkElement)skin.Content,"tray-context");
+            }
             if (TrayMenuSkin.Attached!=2) throw new Exception("Expected one overlay per menu");
             if (WindowTarget.GetWindowThreadProcessId(popup,out int targetPid)==0 || targetPid!=pid)
                 throw new Exception("Lost fixture menu");

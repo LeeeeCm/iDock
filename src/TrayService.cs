@@ -72,6 +72,9 @@ internal sealed partial class TrayService : IDisposable
     private void Run()
     {
         var wc=new WindowClass { Instance=GetModuleHandle(null),Name=ClassName,Proc=Receive };
+        // Explorer may briefly reshow the primary bar during appbar negotiation.
+        // Wait on the notification worker while the guard finishes hiding it.
+        for (int i=0;i<80 && !stopped && ShellIntact && explorer.Shown(shell);i++) Thread.Sleep(20);
         if (stopped || !ShellIntact || explorer.Shown(shell) || FindWindow(ClassName,null)!=shell.Handle ||
             RegisterClass(ref wc)==0) return;
         try
@@ -123,6 +126,7 @@ internal sealed partial class TrayService : IDisposable
         bool needsAdd=false;
         try
         {
+            if (packet.Type==3 && !stopped && ContextRect(w,packet,out var position)) return position;
             if (packet.Type==1 && !stopped) accepted=ReceiveIcon(w,packet,out needsAdd);
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or COMException

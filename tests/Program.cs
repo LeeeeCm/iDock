@@ -20,7 +20,7 @@ class Checks
             Environment.TickCount, key) { RoutedEvent = type });
     }
 
-    static RenderTargetBitmap Capture(FrameworkElement element, string name, FrameworkElement? crop = null)
+    internal static RenderTargetBitmap Capture(FrameworkElement element, string name, FrameworkElement? crop = null)
     {
         var image = new RenderTargetBitmap((int)element.ActualWidth, (int)element.ActualHeight,
             96, 96, PixelFormats.Pbgra32);
@@ -94,6 +94,7 @@ class Checks
         { UpdateChecks.Release(version,notes,file).GetAwaiter().GetResult(); return; }
         if (args is ["--verify-online",var expectedVersion])
         { UpdateChecks.Online(expectedVersion).GetAwaiter().GetResult(); return; }
+        if (args is ["--tray-panels"]) { TrayInteractionChecks.Panels(); return; }
         if (args is ["--tray-events"]) { TrayInteractionChecks.Run(true); return; }
         if (args is ["--tray-first"]) { TrayInteractionChecks.Run(true,first:true); return; }
         if (args is ["--owner-first"]) { TrayInteractionChecks.Run(true,late:true,messageOnly:true); return; }

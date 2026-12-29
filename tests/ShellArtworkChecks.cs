@@ -18,6 +18,15 @@ internal static class ShellArtworkChecks
 
     internal static void Run()
     {
+        var framed=Glyph(64,32,32);
+        for(int i=0;i<64;i++)
+            framed.Pixels[i]=framed.Pixels[4095-i]=framed.Pixels[i*64]=framed.Pixels[i*64+63]=0x33a0a0a0;
+        framed.NormalizeAlpha();
+        if (framed.Pixels[32]!=0 || framed.InkSpan()!=32) throw new Exception("Shell border retained");
+        var mixed=new Frame(2,2,[0x07ffffff,0x33a0a0a0,0x60505050,unchecked((int)0xffffffff)]);
+        mixed.NormalizeAlpha();
+        if (!mixed.Pixels.SequenceEqual(new[]{0x07070707,0x33202020,0x60505050,-1}))
+            throw new Exception("Shell alpha repair changed valid artwork or retained a white fringe");
         foreach (var (canvas,ink,native) in new[] { (256,43,48), (64,43,48), (256,29,32), (128,15,16), (48,22,24), (256,91,96) })
         {
             var large=Glyph(canvas,ink,ink,border:true);

@@ -54,6 +54,7 @@ internal sealed class TrayItems(WindowsPin[] pins)
     internal record Entry(string Key,string Name,ImageSource? Icon,Func<bool> Invoke,Func<bool> Context,string? Path,TrayService.Item? Live=null)
     {
         internal string? PreviousKey { get; init; }
+        internal string? PanelPath { get; init; }
         internal AutomationElement? Element { get; init; }
         internal async Task<bool> Restore()
         {
@@ -148,7 +149,8 @@ internal sealed class TrayItems(WindowsPin[] pins)
                 bool needArtwork=backedByApp?.Contains(a.Key)!=true;
                 return new Entry(a.Key,a.Name,needArtwork ? artwork.Find(a.Name) : null,
                     ()=>Call(a.Root,a.Bridge,a.Id,a.Name,false),()=>Call(a.Root,a.Bridge,a.Id,a.Name,true),
-                    needArtwork ? artwork.ExactPath(a.Name) : null) { Element=a.Element };
+                    needArtwork ? artwork.ExactPath(a.Name) : null)
+                    { Element=a.Element, PanelPath=needArtwork ? artwork.PanelPath(a.Name) : null };
             }).ToList();
         }
         catch (Exception e) when (Unavailable(e)) { return null; }

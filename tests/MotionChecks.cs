@@ -81,6 +81,36 @@ internal static class MotionChecks
             var pane=Window.GetWindow(dock.Picker);
             if (pane==null || pane==dock || !pane.IsVisible || !dock.SearchBox.IsKeyboardFocused)
                 throw new Exception("Missing centered window or keyboard focus");
+            if (finish==Finish.Black && Environment.GetEnvironmentVariable("IDOCK_TEST_LINKS") is string names)
+            {
+                static IEnumerable<MenuArtwork> Icons(DependencyObject parent)
+                {
+                    if (parent is MenuArtwork icon) yield return icon;
+                    for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++)
+                        foreach(var child in Icons(VisualTreeHelper.GetChild(parent,i))) yield return child;
+                }
+                dock.DesktopTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                // Preview hosts omit personal files. Supply only the requested real rows.
+                Wait(150);
+                var requested=names.Split('|');
+                var (rows,_)=DockWindow.DesktopRows([Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)],CancellationToken.None);
+                dock.Results.ItemsSource=rows.Where(r=>requested.Contains(r.Label)).ToArray();
+                for(int i=0;i<50;i++)
+                {
+                    Wait(80);
+                    if (Icons(dock.Results).Count(a=>a.Source!=null)==requested.Length) break;
+                    if (dock.Results.Items.Count==0) dock.Results.ItemsSource=rows.Where(r=>requested.Contains(r.Label)).ToArray();
+                }
+                Wait(200);
+                Checks.Capture(dock.Picker,"desktop-links");
+                foreach(var name in requested)
+                {
+                    var icon=Icons(dock.Results).FirstOrDefault(i=>
+                        System.IO.Path.GetFileName(i.Path)?.Equals(name+".lnk",StringComparison.OrdinalIgnoreCase)==true);
+                    if (icon?.Source==null) throw new Exception("Missing desktop link artwork: "+name);
+                    Console.WriteLine($"PASS {name} desktop icon {icon.Source.Width}x{icon.Source.Height}");
+                }
+            }
             dock.AppsTab.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             for(int i=0;i<160 && !dock.NextPage.IsEnabled;i++) Wait(60);
             Wait(750);
@@ -163,10 +193,19 @@ internal static class MotionChecks
         Wait(600);
         var bar = app.Windows.OfType<MenuBar>().Single();
         bar.Reveal(true,false);
+        using var ownIcon=new AppTray(host,(DockWindow)app.MainWindow,0);
         bar.Tray.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Wait(920);
         var panel=bar.Panel ?? throw new Exception("Tray closed early");
         CheckTray(panel);
+        var own=panel.TrayButtons.FirstOrDefault(b=>b.Tag is TrayItems.Entry { Name:"iDock" });
+        if (own?.Content is not Image { Source:System.Windows.Media.Imaging.BitmapSource logo })
+            throw new Exception("Missing branded tray image");
+        var pixels=new uint[logo.PixelWidth*logo.PixelHeight];
+        new System.Windows.Media.Imaging.FormatConvertedBitmap(logo,PixelFormats.Bgra32,null,0)
+            .CopyPixels(pixels,logo.PixelWidth*4,0);
+        if (pixels.Count(p=>p==0xff000000)<pixels.Length/3 || !pixels.Any(p=>p>=0xffdddddd))
+            throw new Exception("Expected black tray background and white mark");
         if (Environment.GetEnvironmentVariable("IDOCK_TEST_CAPTURE_TRAY")=="1")
         {
             var view=panel.Scene;

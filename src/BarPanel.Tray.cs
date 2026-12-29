@@ -142,7 +142,7 @@ internal partial class BarPanel
                 tile.ToolTip=entry.Name;
                 AutomationProperties.SetName(tile,entry.Name);
                 AutomationProperties.SetItemStatus(tile,entry.Live!=null ? "应用直接回调" : "Windows 兼容入口");
-                if (entry.Icon==null || old?.Icon!=entry.Icon) tile.Content=TrayArtwork(entry);
+                tile.Content=TrayArtwork(entry);
             }
             if (grid.Children.IndexOf(tile)==index) continue;
             grid.Children.Remove(tile);
@@ -153,8 +153,21 @@ internal partial class BarPanel
         TrayStatus(status);
     }
 
-    private static FrameworkElement TrayArtwork(TrayItems.Entry entry)
+    private static readonly Lazy<ImageSource> brand=new(()=>
     {
+        using var stream=typeof(AppTray).Assembly.GetManifestResourceStream("iDock.Brand")!;
+        var decoder=new System.Windows.Media.Imaging.IconBitmapDecoder(stream,
+            System.Windows.Media.Imaging.BitmapCreateOptions.None,System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+        var frame=decoder.Frames.OrderBy(f=>Math.Abs(f.PixelWidth-24)).First();
+        frame.Freeze();
+        return frame;
+    });
+
+    internal static FrameworkElement TrayArtwork(TrayItems.Entry entry)
+    {
+        if (entry.Name.Trim().Equals("iDock",StringComparison.OrdinalIgnoreCase) &&
+            (entry.Live==null || entry.Live.Target.Pid==Environment.ProcessId))
+            return new Image { Source=brand.Value,Width=24,Height=24,Stretch=Stretch.Uniform };
         if (entry.Icon==null) return Label(System.Globalization.StringInfo.GetNextTextElement(entry.Name.Trim()),16);
         // Respect brand colours. Only recolour transparent, single-ink glyphs
         // using the same local glass contrast resource as their button.
@@ -167,7 +180,7 @@ internal partial class BarPanel
         return new Image { Source=entry.Icon,Width=24,Height=24,Stretch=Stretch.Uniform };
     }
 
-    private static bool IsStencil(System.Windows.Media.Imaging.BitmapSource source)
+    internal static bool IsStencil(System.Windows.Media.Imaging.BitmapSource source,double maxFill=.9)
     {
         if (source.PixelWidth>128 || source.PixelHeight>128) return false;
         var bitmap=new System.Windows.Media.Imaging.FormatConvertedBitmap(source,PixelFormats.Bgra32,null,0);
@@ -182,7 +195,7 @@ internal partial class BarPanel
             if (Math.Max(r,Math.Max(g,b))<72) dark++;
             if (Math.Min(r,Math.Min(g,b))>183) light++;
         }
-        return visible>0 && visible<pixels.Length*.9 && Math.Max(dark,light)>=visible*.96;
+        return visible>0 && visible<pixels.Length*maxFill && Math.Max(dark,light)>=visible*.96;
     }
 
     private void TrayStatus(TextBlock status)
@@ -213,6 +226,8 @@ internal partial class BarPanel
         }
         button.MouseEnter+=(_,_)=>Highlight();
         button.MouseLeave+=(_,_)=>Highlight();
+        // A transparent corner can leave the tile hovered under the flyout.
+        button.ToolTipOpening+=(_,e)=>{ if (TrayContextOpen) e.Handled=true; };
         button.IsKeyboardFocusedChanged+=(_,_)=>Highlight();
         button.PreviewMouseLeftButtonDown+=(_,e)=>
         {
@@ -292,11 +307,15 @@ internal partial class BarPanel
         if (button.IsMouseOver && EdgeBehavior.GetCursorPos(out var point)) center=new(point.X,point.Y);
         int x=(int)center.X,y=(int)center.Y;
         var skin=contextSkin=new TrayMenuSkin(host.Preferences,Motion,Resources["GlassScene"] as GlassPanel.Scene);
-        skin.Follow(new(x-12,y-12,x+13,y+13),entry.Live?.Target.Pid??0);
+        int radius=(int)Math.Round(12*VisualTreeHelper.GetDpi(button).DpiScaleX);
+        var rect=new PixelRect(x-radius,y-radius,x+radius,y+radius);
+        host.Notifications?.PrepareContext(entry.Live,rect);
+        skin.Follow(rect,entry.Live?.Target.Pid??0,entry.PanelPath);
         try
         {
             var foreground=NativeWindows.ForegroundHandle;
-            bool sent=entry.Live is { } item && SendTray(button,item,0x204) && SendTray(button,item,0x205);
+            bool sent=entry.Live is { } item && host.Notifications is { } service &&
+                service.Send(item,0x204,x,y) && service.Send(item,0x205,x,y);
             if (sent && entry.PreviousKey!=null)
             {
                 // PostMessage only acknowledges delivery. Some owners ignore the

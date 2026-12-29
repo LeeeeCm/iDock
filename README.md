@@ -4,8 +4,7 @@
   <p><strong>为 Windows 11 设计的悬浮程序坞与顶部菜单栏</strong></p>
   <p>常用应用放在手边，最大化时把空间还给窗口。每块显示器都能独立唤出 Dock。</p>
   <p>
-    <a href="https://github.com/LeeeeCm/iDock/releases/download/0.0.3/iDock-0.0.3-Setup-x64.exe"><strong>下载 iDock 0.0.3 · Windows x64</strong></a>
-    &nbsp; · &nbsp; <a href="https://github.com/LeeeeCm/iDock/releases/latest">发布说明与校验值</a>
+    <a href="https://github.com/LeeeeCm/iDock/releases/latest"><strong>下载最新版 iDock · Windows x64</strong></a>
     &nbsp; · &nbsp; <a href="LICENSE">MIT 许可证</a>
   </p>
   <p><a href="#快速开始">快速开始</a>　<a href="#外观与动效">外观与动效</a>　<a href="#实机预览">实机预览</a>　<a href="#日常操作">日常操作</a>　<a href="#内存实测">内存实测</a></p>
@@ -16,7 +15,7 @@
 
 ## 快速开始
 
-1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/download/0.0.3/iDock-0.0.3-Setup-x64.exe)，双击安装。已内置 .NET 8 桌面运行时，仅安装到当前用户。
+1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/latest)，双击安装。已内置 .NET 8 桌面运行时，仅安装到当前用户。
 2. **先体验**　在开始菜单打开「iDock 预览」。它保留系统任务栏，不保存修改，也不接管 Windows 键。
 3. **正式使用**　退出预览，双击桌面的 iDock。默认在登录 Windows 后启动。点击 Dock 右侧方块，打开「iDock 设置 → 外观」，即可关闭「开机自启动」。关闭不影响当前会话，更新时保留选择。
 
@@ -180,7 +179,7 @@ Windows 11 x64，双屏缩放 100% 和 150%，开启液态玻璃、顶栏和硬�
 
 在正式模式打开 **控制中心 → iDock 设置 → 更多设置 → 检查更新**。只有主动点击才会联系 GitHub。发现更高版本后，由你决定是否安装。客户端验证更新签名、版本、文件大小及 SHA-256，校验失败会停止安装。
 
-**从旧版升级**　使用 0.0.1 或 0.0.2 时，可在旧版控制中心的「更多自定义」中选择「检查更新」。如果没有该入口，请退出 iDock 后运行[最新安装包](https://github.com/LeeeeCm/iDock/releases/latest)。曾用旧免安装版的 `Install.cmd` 开启登录启动时，请先运行原目录的 `Disable.cmd`。
+**从旧版升级**　在控制中心的「更多自定义」中选择「检查更新」。如果没有该入口，请退出 iDock 后运行[最新安装包](https://github.com/LeeeeCm/iDock/releases/latest)。曾用旧免安装版的 `Install.cmd` 开启登录启动时，请先运行原目录的 `Disable.cmd`。
 
 <details>
 <summary>安装包校验、隐私和恢复方法</summary>
@@ -188,7 +187,7 @@ Windows 11 x64，双屏缩放 100% 和 150%，开启液态玻璃、顶栏和硬�
 更新包已做应用内签名，尚无 Windows 发布者证书，首次下载可能出现 SmartScreen 提示。可在下载目录运行以下命令，与[发布说明](https://github.com/LeeeeCm/iDock/releases/latest)里的摘要比对。
 
 ```powershell
-Get-FileHash .\iDock-0.0.3-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\iDock-*-Setup-x64.exe -Algorithm SHA256
 ```
 
 玻璃取景仅在本机处理，Windows 键接管不记录输入内容。偏好设置保存在 `%LOCALAPPDATA%\iDock\desktop-v1.json`。受保护窗口、远程桌面和录屏工具可能影响玻璃显示。

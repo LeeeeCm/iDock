@@ -64,6 +64,26 @@ internal static class RegisteredApps
         return new(entries.DistinctBy(e=>e.Path,StringComparer.OrdinalIgnoreCase).ToArray(),partial);
     }
 
+    // Packaged desktop links have an app identity instead of an executable.
+    // Only use the validated identity for artwork, never as a launch command.
+    internal static string? LinkArtwork(string path)
+    {
+        object? shell=null,folder=null,item=null;
+        try
+        {
+            shell=Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application",true)!);
+            folder=((dynamic)shell!).NameSpace(Path.GetDirectoryName(path));
+            if (folder==null) return null;
+            item=((dynamic)folder).ParseName(Path.GetFileName(path));
+            if (item!=null && ((dynamic)item).ExtendedProperty("System.Link.TargetParsingPath") is string id && Valid(id))
+                return Source(id);
+        }
+        catch (Exception e) when (e is COMException or UnauthorizedAccessException or
+            Microsoft.CSharp.RuntimeBinder.RuntimeBinderException or TypeLoadException) { }
+        finally { Release(item); Release(folder); Release(shell); }
+        return null;
+    }
+
     private static void Release(object? value)
     {
         if (value!=null && Marshal.IsComObject(value)) Marshal.ReleaseComObject(value);

@@ -10,7 +10,7 @@ namespace IDock;
 // command callbacks from registry data.
 internal sealed class TraySnapshot
 {
-    private readonly List<(string Tip,string File,string Key,string Path)> items = [];
+    private readonly List<(string Tip,string File,string Key,string Path,string Product)> items = [];
     private readonly WindowsPin[] pins;
     private readonly Dictionary<string,(byte[] Data,ImageSource Image)> cache = [];
     private const string Root = @"Control Panel\NotifyIconSettings";
@@ -71,7 +71,10 @@ internal sealed class TraySnapshot
                 using var item = root.OpenSubKey(key);
                 string file = item?.GetValue("ExecutablePath") as string ?? "";
                 string tip = ArtworkLabel(item,file);
-                items.Add((Normalize(tip),Normalize(Path.GetFileNameWithoutExtension(file)),key,file));
+                var folder=Path.GetDirectoryName(file);
+                var product=string.Equals(Path.GetFileName(folder),"Application",StringComparison.OrdinalIgnoreCase)
+                    ? Normalize(Path.GetFileName(Path.GetDirectoryName(folder))??"") : "";
+                items.Add((Normalize(tip),Normalize(Path.GetFileNameWithoutExtension(file)),key,file,product));
             }
         }
         catch (Exception e) when (Unavailable(e)) { }
@@ -97,6 +100,18 @@ internal sealed class TraySnapshot
         if (name.Length<2) return null;
         var paths=items.Where(i=>i.Tip==name || i.File==name).Select(i=>i.Path)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        return paths.Length==1 && Path.IsPathFullyQualified(paths[0]) && !paths[0].StartsWith(@"\\") &&
+            paths[0].EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ? paths[0] : null;
+    }
+
+    // A Chromium install may register "Product\Application\product.exe"
+    // with no tooltip. Use this identity only to check an incoming popup.
+    internal string? PanelPath(string label)
+    {
+        string name=Normalize(label.Split('\n')[0]);
+        if (name.Length<2) return null;
+        var paths=items.Where(i=>i.Tip==name || i.File==name || i.Product==name)
+            .Select(i=>TrayService.ExpandTrayPath(i.Path)).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
         return paths.Length==1 && Path.IsPathFullyQualified(paths[0]) && !paths[0].StartsWith(@"\\") &&
             paths[0].EndsWith(".exe",StringComparison.OrdinalIgnoreCase) ? paths[0] : null;
     }

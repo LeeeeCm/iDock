@@ -28,6 +28,31 @@ internal static class ShellArtwork
 
     internal sealed record Frame(int Width, int Height, int[] Pixels)
     {
+        // A few Shell DIBs mix straight-alpha borders with premultiplied
+        // artwork. Only repair pixels impossible in Pbgra32.
+        internal void NormalizeAlpha()
+        {
+            // Legacy Shell frames use translucent gray and near-transparent
+            // white on all four edges. Preserve real outlines and white logos.
+            bool ShellEdge(int i)=>Pixels[i]==0x33a0a0a0;
+            bool framed=Width==Height && Width>=32 && Enumerable.Range(3,Width-6).All(i=>
+                ShellEdge(i) && ShellEdge(Pixels.Length-1-i) && ShellEdge(i*Width) && ShellEdge((i+1)*Width-1));
+            for (int i=0;i<Pixels.Length;i++)
+            {
+                int p=Pixels[i], a=p>>>24;
+                if (a==255 || p==0) continue;
+                if (framed && a<=64 && (i<2*Width || i>=Pixels.Length-2*Width || i%Width<2 || i%Width>=Width-2))
+                {
+                    Pixels[i]=0;
+                    continue;
+                }
+                int r=(p>>16)&255, g=(p>>8)&255, b=p&255;
+                if (r<=a && g<=a && b<=a) continue;
+                int Scale(int channel)=>(channel*a+127)/255;
+                Pixels[i]=(a<<24)|(Scale(r)<<16)|(Scale(g)<<8)|Scale(b);
+            }
+        }
+
         // Count translucent detail inside the icon, but ignore the shell's
         // faint outer frame. A thin glyph can still span the full canvas.
         internal int InkSpan()
@@ -78,6 +103,7 @@ internal static class ShellArtwork
             var original=Read(factory,size);
             if (original==null || original.Width<minimumSourceSize) return null;
             var best=SelectFrame(original,requested=>Read(factory,requested));
+            best.NormalizeAlpha();
             var image=BitmapSource.Create(best.Width,best.Height,96,96,PixelFormats.Pbgra32,null,best.Pixels,best.Width*4);
             image.Freeze();
             return image;

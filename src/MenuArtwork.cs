@@ -15,6 +15,7 @@ public sealed class MenuArtwork : Grid
     private static readonly SemaphoreSlim workers = new(2);
     private static readonly Dictionary<string,ImageSource> cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly Image icon = new() { Stretch=Stretch.Uniform };
+    private readonly Border stencil=new() { Visibility=Visibility.Collapsed };
     private readonly TextBlock fallback = new() { FontFamily=new FontFamily("Segoe MDL2 Assets"),
         TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,FontSize=15 };
     private CancellationTokenSource? pending;
@@ -37,12 +38,18 @@ public sealed class MenuArtwork : Grid
         fallback.Text=Symbol;
         Children.Add(fallback);
         Children.Add(icon);
+        stencil.SetResourceReference(BackgroundProperty,"Ink");
+        Children.Add(stencil);
         Loaded+=(_,_)=>{ fallback.FontSize=Math.Max(15,Width*.7); Load(); };
         Unloaded+=(_,_)=>{ pending?.Cancel(); SetImage(null); };
     }
     private void SetImage(ImageSource? image)
     {
         icon.Source=image;
+        bool tint=image is System.Windows.Media.Imaging.BitmapSource bitmap && BarPanel.IsStencil(bitmap,.65);
+        stencil.OpacityMask=tint ? new ImageBrush(image) { Stretch=Stretch.Uniform } : null;
+        stencil.Visibility=tint ? Visibility.Visible : Visibility.Collapsed;
+        icon.Visibility=tint ? Visibility.Collapsed : Visibility.Visible;
         fallback.Visibility=image==null ? Visibility.Visible : Visibility.Collapsed;
     }
     private async void Load()
@@ -64,7 +71,8 @@ public sealed class MenuArtwork : Grid
                 {
                     if (RegisteredApps.IsEntry(path)) return ShellArtwork.Load(path,64);
                     if (!ProgramsCatalog.Local(path)) return null;
-                    if (path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) && ProgramsCatalog.Read(path)==null) return null;
+                    if (path.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase) && ProgramsCatalog.Read(path)==null)
+                        return RegisteredApps.LinkArtwork(path) is string app ? ShellArtwork.Load(app,64) : null;
                     return (ImageSource?)ShellArtwork.Load(path,64) ?? NativeWindows.IconFor(path);
                 },token);
             }
