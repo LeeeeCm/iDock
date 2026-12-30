@@ -1,0 +1,25 @@
+# iDock 更新日志
+
+## [0.0.4](https://github.com/LeeeeCm/iDock/releases/tag/0.0.4)
+
+### 新增
+
+- Windows 11 x64 桌面版改用 Rust 和 Direct2D，安装包无需 .NET 运行时。内嵌 [Inter](rust/crates/idock-ui/fonts/inter/OFL.txt)，中文由系统字体补齐。
+- 灵动岛提供刘海和胶囊两种形态，支持媒体控制、时钟、日历、文件暂存和到时展开提醒。音量与支持定位的媒体进度均可拖动。
+- iDock 接管任务栏时提供独立的 Win + S 搜索，支持应用、桌面、文件和设置分类。
+- 多屏台前调度按所在屏幕展示窗口组，支持从屏幕边缘唤出。
+
+### 改进与修复
+
+- 菜单栏使用透明背景，按底色调整文字和图标。开启最大化隐藏后，菜单向两侧滑出并释放所在屏幕的顶部空间。灵动岛保留显示。
+- 修复点击面板外部、透明边距或其他屏幕时面板未收起，以及退出 iDock 后原生任务栏无法正常使用的问题。
+- 开始菜单和桌面菜单合并读取快捷方式和系统注册应用，补齐 Apple Music 等商店应用。搜索框增加闪烁插入光标。
+- 任务视图将图标和标题放在窗口预览下方。修复深色 Dock 图标对比度不足、托盘菜单位置跳动和部分桌面图标缺失的问题。
+
+### 升级
+
+通过旧版的「检查更新」升级，或退出 iDock 后运行 Windows x64 安装包。使用旧免安装版开启过登录启动的用户，请先运行原目录中的 `Disable.cmd`，避免重复启动。详情见[安装与恢复](README.md#快速开始)。
+
+## 早期版本
+
+[0.0.3](https://github.com/LeeeeCm/iDock/releases/tag/0.0.3) · [0.0.2](https://github.com/LeeeeCm/iDock/releases/tag/0.0.2) · [0.0.1](https://github.com/LeeeeCm/iDock/releases/tag/0.0.1)

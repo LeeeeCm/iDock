@@ -25,4 +25,4 @@
 
 `{SHA256}`
 
-[使用说明](https://github.com/LeeeeCm/iDock/blob/{VERSION}/README.md) · [验证记录](https://github.com/LeeeeCm/iDock/blob/{VERSION}/DONE.md)
+[使用说明](https://github.com/LeeeeCm/iDock/blob/{VERSION}/README.md) · [更新日志](https://github.com/LeeeeCm/iDock/blob/{VERSION}/CHANGELOG.md)
