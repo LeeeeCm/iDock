@@ -271,6 +271,7 @@ dependencies = [
  "idock-glass",
  "idock-win32",
  "windows",
+ "windows-collections",
  "windows-core",
  "windows-numerics",
 ]

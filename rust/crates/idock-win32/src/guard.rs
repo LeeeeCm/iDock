@@ -56,6 +56,7 @@ pub struct TaskbarGuard {
     fallback_mode: Option<NativeTaskbarMode>,
     baseline: Vec<Display>,
     reserve_menu: bool,
+    overlay_devices: Vec<String>,
     stopping: bool,
     pub bars: Vec<Tray>,
 }
@@ -77,6 +78,7 @@ impl TaskbarGuard {
             fallback_mode: None,
             baseline: Vec::new(),
             reserve_menu: false,
+            overlay_devices: Vec::new(),
             stopping: false,
             bars: Vec::new(),
         }
@@ -157,6 +159,13 @@ impl TaskbarGuard {
         false
     }
 
+    pub fn sync_menu(&mut self, enabled: bool, overlays: Vec<String>) {
+        if self.reserve_menu != enabled || self.overlay_devices != overlays {
+            self.overlay_devices = overlays;
+            let _ = self.pulse(Some(enabled));
+        }
+    }
+
     pub fn pulse(&mut self, top_bar: Option<bool>) -> bool {
         if let Some(ref mut child) = self.child {
             if let Ok(Some(status)) = child.try_wait() {
@@ -172,6 +181,10 @@ impl TaskbarGuard {
         let Some(ref mut stdin) = self.stdin else {
             return false;
         };
+        if self.reserve_menu && !self.overlay_devices.is_empty() {
+            return writeln!(stdin, "live-menu|{}", self.overlay_devices.join("|")).is_ok()
+                && stdin.flush().is_ok();
+        }
         let msg = if self.reserve_menu {
             "live-menu\n"
         } else {
@@ -286,7 +299,9 @@ unsafe extern "system" fn guard_listener_proc(
                     return;
                 };
                 while let Ok(line) = rt.line_rx.try_recv() {
-                    if line != "live-menu" && line != "live-dock" {
+                    let mut fields = line.split('|');
+                    let mode = fields.next().unwrap_or_default();
+                    if mode != "live-menu" && mode != "live-dock" {
                         rt.exit_code = 0;
                         should_quit = true;
                         break;
@@ -298,7 +313,8 @@ unsafe extern "system" fn guard_listener_proc(
                         break;
                     }
                     let tray_shown = || rt.snapshot.iter().any(|&t| rt.windows.shown(t));
-                    let ok = rt.reservations.update(line == "live-menu", false, &tray_shown);
+                    rt.reservations.set_overlays(fields.map(str::to_owned).collect());
+                    let ok = rt.reservations.update(mode == "live-menu", false, &tray_shown);
                     rt.opacity.maintain();
                     for &bar in &rt.snapshot {
                         rt.windows.hide_again(bar);

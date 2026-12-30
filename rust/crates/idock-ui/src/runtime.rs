@@ -123,6 +123,7 @@ enum BgCmd {
     CaptureStagePreviews(Vec<StageKey>),
     LoadCatalogIcons(Vec<String>),
     ScanStartCatalog,
+    ScanSearch,
     ScanPickerCatalog,
     ScanWifi(bool),
     ScanTray,
@@ -141,6 +142,7 @@ enum BgEvent {
     StagePreviewsCaptured(Vec<(StageKey, Option<IconBitmap>)>),
     CatalogIconsLoaded(Vec<(String, Option<IconBitmap>)>),
     StartCatalogScanned(Vec<CatalogEntry>),
+    SearchScanned(Vec<CatalogEntry>),
     PickerDesktopScanned(Vec<CatalogEntry>),
     PickerAppsScanned(Vec<CatalogEntry>),
     PickerIconsLoaded { desktop: bool, items: Vec<(String, Option<IconBitmap>)> },
@@ -234,6 +236,10 @@ impl BgWorker {
                                 post();
                             }
                         }
+                        BgCmd::ScanSearch => {
+                            let _ = ev_tx.send(BgEvent::SearchScanned(programs::search_catalog()));
+                            post();
+                        }
                         BgCmd::ScanStartCatalog => {
                             let list = programs::scan_installed_programs();
                             let paths: Vec<String> = list
@@ -262,6 +268,14 @@ impl BgWorker {
                                 .collect();
                             let _ = ev_tx.send(BgEvent::PickerDesktopScanned(desktop));
                             post();
+                            let apps = programs::scan_installed_programs();
+                            let a_paths: Vec<String> = apps
+                                .iter()
+                                .filter(|e| !e.is_folder && !e.icon_path.is_empty())
+                                .map(|e| e.icon_path.clone())
+                                .collect();
+                            let _ = ev_tx.send(BgEvent::PickerAppsScanned(apps));
+                            post();
                             for chunk in d_paths.chunks(16) {
                                 let mut out = Vec::with_capacity(chunk.len());
                                 for path in chunk {
@@ -271,14 +285,6 @@ impl BgWorker {
                                 let _ = ev_tx.send(BgEvent::PickerIconsLoaded { desktop: true, items: out });
                                 post();
                             }
-                            let apps = programs::scan_installed_programs();
-                            let a_paths: Vec<String> = apps
-                                .iter()
-                                .filter(|e| !e.is_folder && !e.icon_path.is_empty())
-                                .map(|e| e.icon_path.clone())
-                                .collect();
-                            let _ = ev_tx.send(BgEvent::PickerAppsScanned(apps));
-                            post();
                             for chunk in a_paths.chunks(16) {
                                 let mut out = Vec::with_capacity(chunk.len());
                                 for path in chunk {
@@ -393,6 +399,7 @@ struct MonitorHost {
     dock_anim: TransitionAnim,
     wait_for_edge_exit: bool,
     covered: bool,
+    maximized: bool,
     fullscreen: bool,
     edge_intent: EdgeIntent,
     bar_hwnd: Option<HWND>,
@@ -403,6 +410,15 @@ struct MonitorHost {
     menu_leave_after: i64,
     menu_intent: EdgeIntent,
     bar_anim: TransitionAnim,
+    bar_closing: bool,
+}
+
+fn inside_panel(x: f32, y: f32, [l,t,r,b]: [f32;4], radius: f32) -> bool {
+    if x < l || x >= r || y < t || y >= b { return false; }
+    let radius = radius.min((r-l)*0.5).min((b-t)*0.5);
+    let dx = ((x-l).min(r-x)-radius).min(0.);
+    let dy = ((y-t).min(b-y)-radius).min(0.);
+    dx*dx+dy*dy <= radius*radius
 }
 
 struct PopupWindow {
@@ -439,8 +455,10 @@ struct DockPressState {
     dragging: bool,
 }
 
+pub(crate) mod island;
 struct HostState {
     opts: RunOptions,
+    islands: island::Islands,
     dev: GraphicsDevice,
     store: Option<PreferencesStore>,
     prefs: DesktopPreferences,
@@ -478,6 +496,7 @@ struct HostState {
     bar_source_dock_slot: Option<(usize, DockHit)>,
     picker_win: PopupWindow,
     picker_edit: Option<HWND>,
+    search_edit: Option<HWND>,
     picker_state: DesktopPickerState,
     gallery_win: PopupWindow,
     gallery_state: WindowGalleryState,
@@ -511,6 +530,7 @@ struct HostState {
     grip_drag: Option<(usize, i32, i32, f64)>,
     slider_drag: Option<SettingsHit>,
     vol_slider_drag: bool,
+    panel_buttons_down: bool,
     main_hwnd: HWND,
     last_glass_interval: u64,
     taskbar_created_msg: u32,
@@ -772,6 +792,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
             dock_anim: TransitionAnim::default(),
             wait_for_edge_exit: false,
             covered: false,
+            maximized: false,
             fullscreen: false,
             edge_intent: EdgeIntent::default(),
             bar_hwnd,
@@ -782,6 +803,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
             menu_leave_after: 0,
             menu_intent: EdgeIntent::default(),
             bar_anim: TransitionAnim::default(),
+            bar_closing: false,
         });
     }
 
@@ -849,6 +871,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
     );
 
     let mut host = HostState {
+        islands: island::Islands::default(),
         opts: opts.clone(),
         dev,
         store,
@@ -882,6 +905,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
         imported_pins: Vec::new(),
         settings_win,
         settings_state,
+        search_edit: crate::picker_edit::create(bar_win.hwnd),
         bar_win,
         bar_state: BarPanelState::default(),
         bar_source_menu_hit: None,
@@ -920,6 +944,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
         grip_drag: None,
         slider_drag: None,
         vol_slider_drag: false,
+        panel_buttons_down: false,
         main_hwnd,
         last_glass_interval: 40,
         taskbar_created_msg,
@@ -961,6 +986,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
     // Defer Shell pins, COM audio, running app enumeration, and icon extraction to background worker!
     host.bg_worker.send(BgCmd::InitDesktop);
     host.check_coverage();
+    host.update_islands();
 
     unsafe {
         let _ = SetTimer(Some(main_hwnd), TIMER_GLASS, 40, None);
@@ -980,7 +1006,12 @@ pub fn run_app(opts: RunOptions) -> i32 {
     let mut msg = MSG::default();
     let mut quit = false;
     while !quit {
-        let animating = HOST.with(|cell| cell.borrow().as_ref().is_some_and(|h| h.anim_running));
+        let animating = HOST.with(|cell| cell.borrow().as_ref().is_some_and(|h| {
+            if let Some(hooks) = &h.input_hooks {
+                hooks.watch_panels(h.watching_panels());
+            }
+            h.anim_running
+        }));
         if !animating {
             let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if ret.0 <= 0 {
@@ -1071,6 +1102,7 @@ impl HostState {
         self.close_picker();
         self.close_gallery();
         self.close_context_menu();
+        self.islands.close();
         for m in &mut self.monitors {
             m.dock_surface.release_graphics();
             idock_glass::capture::restore_window_capture_affinity(m.dock_hwnd.0 as isize);
@@ -1199,15 +1231,9 @@ impl HostState {
 
     fn apply_preferences(&mut self, next: DesktopPreferences) {
         let next = next.clamped();
-        let top_bar_changed = next.top_bar != self.prefs.top_bar;
         self.prefs = next;
         self.save_preferences();
 
-        if top_bar_changed
-            && let Some(ref mut guard) = self.guard
-        {
-            let _ = guard.pulse(Some(self.prefs.top_bar));
-        }
         self.sync_input_hooks();
 
         for i in 0..self.monitors.len() {
@@ -1230,16 +1256,9 @@ impl HostState {
             );
 
             self.monitors[i].bar_state.prefs = self.prefs.clone();
-            self.monitors[i].bar_visible = self.prefs.top_bar && !self.opts.probe;
-            if let Some(bh) = self.monitors[i].bar_hwnd {
-                if self.monitors[i].bar_visible {
-                    unsafe { let _ = ShowWindow(bh, SW_SHOWNOACTIVATE); }
-                } else {
-                    unsafe { let _ = ShowWindow(bh, SW_HIDE); }
-                    if let Some(ref mut s) = self.monitors[i].bar_surface {
-                        s.release_graphics();
-                    }
-                }
+            if !self.prefs.top_bar { self.monitors[i].menu_exposed = false; }
+            if !self.prefs.top_bar && self.monitors[i].bar_visible {
+                self.set_menu_visible(i, false, false);
             }
             self.paint_dock(i);
             if self.monitors[i].bar_visible {
@@ -1756,10 +1775,18 @@ impl HostState {
                         }
                     }
                 }
+                BgEvent::SearchScanned(items) => {
+                    if self.bar_win.visible && self.bar_state.page == BarPage::Search {
+                        self.bar_state.catalog_items = items;
+                        self.bar_state.catalog_loading = false;
+                        self.paint_visible_popups();
+                        self.load_search_icons();
+                    }
+                }
                 BgEvent::StartCatalogScanned(items) => {
                     self.cached_programs = items.clone();
                     if self.bar_win.visible
-                        && matches!(self.bar_state.page, BarPage::Start | BarPage::Search)
+                        && self.bar_state.page == BarPage::Start
                     {
                         self.bar_state.catalog_items = items;
                         self.bar_state.catalog_loading = false;
@@ -1960,10 +1987,11 @@ impl HostState {
                 }
                 any_active |= spring_moving || self.monitors[i].dock_anim.active;
             }
-            if self.monitors[i].bar_anim.active {
+            if self.monitors[i].bar_anim.active || self.monitors[i].bar_closing {
                 self.paint_menu_bar(i);
                 let pose = self.monitors[i].bar_anim.sample();
                 if pose.finished_close && !self.monitors[i].bar_visible {
+                    self.monitors[i].bar_closing = false;
                     if let Some(bh) = self.monitors[i].bar_hwnd {
                         unsafe { let _ = ShowWindow(bh, SW_HIDE); }
                     }
@@ -2006,6 +2034,11 @@ impl HostState {
             self.paint_visible_popups();
         }
 
+        // A skipped frame must not stall a closing window.
+        for win in [&mut self.settings_win, &mut self.bar_win, &mut self.picker_win,
+                    &mut self.gallery_win, &mut self.context_win] {
+            if win.closing && win.anim.active { win.anim.sample(); }
+        }
         // Finalize any completed close animations -> hide & release GPU memory immediately!
         if self.settings_win.closing && !self.settings_win.anim.active {
             self.settings_win.hide_and_release();
@@ -2044,6 +2077,7 @@ impl HostState {
         }
 
         any_active |= self.animate_stages();
+        any_active |= self.islands.animate(&self.dev, dt, reduced);
         self.anim_running = any_active;
         if any_active { 7 } else { 0 }
     }
@@ -2052,8 +2086,10 @@ impl HostState {
         let now_ms = clock::tick_ms();
         let surf_id = (idx as u64) * 10 + 1;
         let dot_id = (idx as u64) * 10 + 2;
-        let surf_frame = self.glass_frames.get(&surf_id);
-        let dot_frame = self.glass_frames.get(&dot_id);
+        let textured = matches!(self.prefs.finish, Finish::Liquid | Finish::Frost);
+        let samples = self.glass_frames.get(&surf_id);
+        let surf_frame = samples.filter(|_| textured);
+        let dot_frame = self.glass_frames.get(&dot_id).filter(|_| textured);
         let m = &mut self.monitors[idx];
         let Some(win_rect) = displays::get_window_rect(m.dock_hwnd.0 as isize) else {
             return;
@@ -2066,6 +2102,11 @@ impl HostState {
         let dev = &self.dev;
         let state = &m.dock_state;
         let anim = &mut m.dock_anim;
+        dev.ink.borrow_mut().background = samples.filter(|_| matches!(state.prefs.finish, Finish::Liquid | Finish::Clear))
+            .map(|f| crate::local_ink::Background {
+                id: surf_id, pixels: f.pixels.clone(), width: f.width, height: f.height,
+                bounds: state.glass_window_rects().0,
+            });
         let _ = m.dock_surface.paint_cached(dev, w, h, |rt, cache| {
             let sb = surf_frame.and_then(|f| {
                 cache.get_or_upload_glass(rt, surf_id, f.generation, f.width, f.height, &f.pixels)
@@ -2077,11 +2118,11 @@ impl HostState {
                 state.render_cached(dev, rt, sb.as_ref(), db.as_ref(), Some(cache), now_ms)
             });
         });
+        dev.ink.borrow_mut().background = None;
     }
 
     fn paint_menu_bar(&mut self, idx: usize) {
-        let bar_id = (idx as u64) * 10 + 3;
-        let frame = self.glass_frames.get(&bar_id);
+        let frame = self.glass_frames.get(&((idx as u64) * 10 + 3));
         let m = &mut self.monitors[idx];
         let (Some(bh), Some(surf)) = (m.bar_hwnd, m.bar_surface.as_mut()) else {
             return;
@@ -2094,14 +2135,15 @@ impl HostState {
         let width_dip = w as f32 / m.display.scale as f32;
         let height_dip = h as f32 / m.display.scale as f32;
         let dev = &self.dev;
-        let state = &m.bar_state;
+        let state = &mut m.bar_state;
+        if let Some(frame) = frame {
+            state.update_local_contrast(dev, width_dip, &frame.pixels, frame.width as usize, frame.height as usize);
+        }
         let anim = &mut m.bar_anim;
-        let _ = surf.paint_cached(dev, w, h, |rt, cache| {
-            let lb = frame.and_then(|f| {
-                cache.get_or_upload_glass(rt, bar_id, f.generation, f.width, f.height, &f.pixels)
-            });
+        let split = 1. - anim.sample().opacity;
+        let _ = surf.paint(dev, w, h, |rt| {
             let _ = paint_with_motion(rt, width_dip, height_dip, anim, |rt| {
-                state.render(dev, rt, width_dip, lb.as_ref())
+                state.render_split(dev, rt, width_dip, split)
             });
         });
     }
@@ -2161,6 +2203,7 @@ impl HostState {
                 });
             });
             dev.ink.borrow_mut().background = None;
+            if self.bar_state.page == BarPage::Search { self.load_search_icons(); }
         }
         if self.picker_win.visible {
             let frame = self.glass_frames.get(&1004);
@@ -2273,76 +2316,97 @@ impl HostState {
         }
         let mut jobs = Vec::new();
         let finish = self.prefs.finish;
-        if matches!(finish, Finish::Liquid | Finish::Frost) {
-            for (idx, m) in self.monitors.iter().enumerate() {
-                if m.dock_exposed
-                    && let Some(wr) = displays::get_window_rect(m.dock_hwnd.0 as isize)
-                {
-                    let (surf_r, dot_r) = m.dock_state.glass_window_rects();
-                    let s = m.display.scale;
-                    let strip_h = (self.prefs.icon_size + 22.0) * s;
-                    let rad = (strip_h * self.prefs.roundness / 200.0).round() as i32;
-                    let blur = ((if finish == Finish::Frost { 19.0 } else { 4.0 }) * s).round() as i32;
-                    let strength = if finish == Finish::Liquid { self.prefs.refraction } else { 0.0 };
+        for (idx, m) in self.monitors.iter().enumerate() {
+            if finish != Finish::Black && m.dock_exposed
+                && let Some(wr) = displays::get_window_rect(m.dock_hwnd.0 as isize)
+            {
+                let (surf_r, dot_r) = m.dock_state.glass_window_rects();
+                let s = m.display.scale;
+                let strip_h = (self.prefs.icon_size + 22.0) * s;
+                let rad = (strip_h * self.prefs.roundness / 200.0).round() as i32;
+                let blur = ((if finish == Finish::Frost { 19.0 } else { 4.0 }) * s).round() as i32;
+                let strength = if finish == Finish::Liquid { self.prefs.refraction } else { 0.0 };
 
-                    for (id_off, r) in [(1u64, surf_r), (2u64, dot_r)] {
-                        let bx = PixelRect::new(
-                            wr.left + (r.left as f64 * s).round() as i32,
-                            wr.top + (r.top as f64 * s).round() as i32,
-                            wr.left + (r.right as f64 * s).round() as i32,
-                            wr.top + (r.bottom as f64 * s).round() as i32,
-                        );
-                        if bx.width() >= 4 && bx.height() >= 4 {
-                            let margin = if finish == Finish::Liquid {
-                                let (l, t, ri, b) = displays::reflection_margin(bx, (5.0 * s).ceil() as i32);
-                                GlassInsets { left: l, top: t, right: ri, bottom: b }
-                            } else {
-                                GlassInsets::default()
-                            };
-                            let sid = (idx as u64) * 10 + id_off;
-                            jobs.push(GlassJob {
-                                id: sid,
-                                region: GlassRegion {
-                                    box_rect: bx,
-                                    side: self.prefs.edge.is_side(),
-                                    radius: rad,
-                                    blur,
-                                    strength,
-                                    material: finish,
-                                    scale: s,
-                                    insets: margin,
-                                },
-                                needs_frame: !self.glass_frames.contains_key(&sid),
-                                generation: 1,
-                            });
-                        }
+                for (id_off, r) in [(1u64, surf_r), (2u64, dot_r)] {
+                    let bx = PixelRect::new(
+                        wr.left + (r.left as f64 * s).round() as i32,
+                        wr.top + (r.top as f64 * s).round() as i32,
+                        wr.left + (r.right as f64 * s).round() as i32,
+                        wr.top + (r.bottom as f64 * s).round() as i32,
+                    );
+                    if bx.width() >= 4 && bx.height() >= 4 {
+                        let margin = if finish == Finish::Liquid {
+                            let (l, t, ri, b) = displays::reflection_margin(bx, (5.0 * s).ceil() as i32);
+                            GlassInsets { left: l, top: t, right: ri, bottom: b }
+                        } else {
+                            GlassInsets::default()
+                        };
+                        let sid = (idx as u64) * 10 + id_off;
+                        jobs.push(GlassJob {
+                            id: sid,
+                            region: GlassRegion {
+                                box_rect: bx,
+                                side: finish != Finish::Clear && self.prefs.edge.is_side(),
+                                radius: rad,
+                                blur,
+                                strength,
+                                material: finish,
+                                scale: s,
+                                insets: margin,
+                            },
+                            needs_frame: !self.glass_frames.contains_key(&sid),
+                            generation: 1,
+                        });
                     }
-                }
-
-                if m.bar_visible
-                    && let Some(bh) = m.bar_hwnd
-                    && let Some(br) = displays::get_window_rect(bh.0 as isize)
-                {
-                    let s = m.display.scale;
-                    let sid = (idx as u64) * 10 + 3;
-                    jobs.push(GlassJob {
-                        id: sid,
-                        region: GlassRegion {
-                            box_rect: br,
-                            side: false,
-                            radius: 0,
-                            blur: ((if finish == Finish::Frost { 19.0 } else { 6.0 }) * s).round() as i32,
-                            strength: if finish == Finish::Liquid { self.prefs.refraction } else { 0.0 },
-                            material: finish,
-                            scale: s,
-                            insets: GlassInsets::default(),
-                        },
-                        needs_frame: !self.glass_frames.contains_key(&sid),
-                        generation: 1,
-                    });
                 }
             }
 
+            // Opaque finishes cannot infer the desktop behind a text-only label from the Dock surface.
+            if matches!(finish, Finish::Black | Finish::Frost) && m.dock_exposed
+                && m.dock_state.hovered_hit.is_some()
+                && let Some(label) = m.dock_state.tooltip_bounds.get()
+                && let Some(wr) = displays::get_window_rect(m.dock_hwnd.0 as isize)
+            {
+                let scale = m.display.scale;
+                let px = |v: f32| (f64::from(v) * scale).round() as i32;
+                let bounds = PixelRect::new(wr.left + px(label.left), wr.top + px(label.top),
+                    wr.left + px(label.right), wr.top + px(label.bottom));
+                jobs.push(GlassJob {
+                    id: (idx as u64) * 10 + 4,
+                    region: GlassRegion {
+                        box_rect: bounds, side: false, radius: 0, blur: 0, strength: 0.,
+                        material: Finish::Clear, scale, insets: GlassInsets::default(),
+                    },
+                    needs_frame: m.dock_state.tooltip_dark_ink.is_none(),
+                    generation: 1,
+                });
+            }
+
+            if m.bar_visible
+                && let Some(bh) = m.bar_hwnd
+                && let Some(br) = displays::get_window_rect(bh.0 as isize)
+            {
+                let s = m.display.scale;
+                let sid = (idx as u64) * 10 + 3;
+                jobs.push(GlassJob {
+                    id: sid,
+                    region: GlassRegion {
+                        box_rect: br,
+                        side: false,
+                        radius: 0,
+                        blur: 0,
+                        strength: 0.,
+                        material: Finish::Clear,
+                        scale: s,
+                        insets: GlassInsets::default(),
+                    },
+                    needs_frame: !self.glass_frames.contains_key(&sid),
+                    generation: 1,
+                });
+            }
+        }
+
+        if matches!(finish, Finish::Liquid | Finish::Frost) {
             if self.settings_win.visible
                 && let Some(wr) = displays::get_window_rect(self.settings_win.hwnd.0 as isize)
             {
@@ -2500,7 +2564,7 @@ impl HostState {
                 }
             }
         } else {
-            self.glass_frames.clear();
+            self.glass_frames.retain(|id, _| jobs.iter().any(|job| job.id == *id));
         }
         let _ = self.glass_worker.submit(jobs);
     }
@@ -2523,6 +2587,15 @@ impl HostState {
                     let mon_idx = (frame.id / 10) as usize;
                     let part = frame.id % 10;
                     if let Some(m) = self.monitors.get_mut(mon_idx) {
+                        if part == 4 {
+                            let previous = m.dock_state.tooltip_dark_ink;
+                            let dark = panel_uses_dark_ink(false, frame.luminance, previous);
+                            if m.dock_state.hovered_hit.is_some() && previous != Some(dark) {
+                                m.dock_state.tooltip_dark_ink = Some(dark);
+                                if !dirty_docks.contains(&mon_idx) { dirty_docks.push(mon_idx); }
+                            }
+                            continue;
+                        }
                         let dark = panel_uses_dark_ink(
                             frame.region.material == Finish::Frost,
                             frame.luminance,
@@ -2549,14 +2622,6 @@ impl HostState {
                             }
                             _ => {
                                 m.bar_state.dark_ink = Some(dark);
-                                let width_dip = m.display.bounds.width() as f32 / m.display.scale as f32;
-                                m.bar_state.update_local_contrast(
-                                    &self.dev,
-                                    width_dip,
-                                    &pixels,
-                                    frame.width,
-                                    frame.height,
-                                );
                                 if !dirty_bars.contains(&mon_idx) {
                                     dirty_bars.push(mon_idx);
                                 }
@@ -2592,11 +2657,7 @@ impl HostState {
             self.paint_visible_popups();
         }
 
-        let next_iv = if self.prefs.finish == Finish::Liquid {
-            self.glass_worker.recommended_interval_ms().min(100)
-        } else {
-            self.glass_worker.recommended_interval_ms()
-        };
+        let next_iv = self.glass_worker.recommended_interval_ms().min(100);
         if next_iv != self.last_glass_interval {
             self.last_glass_interval = next_iv;
             unsafe {
@@ -3949,6 +4010,17 @@ impl HostState {
     }
 
     fn handle_dock_drop(&mut self, hdrop: HDROP) {
+        let paths = Self::dropped_paths(hdrop);
+        self.pin_paths(paths);
+    }
+
+    fn dropped_paths(hdrop: HDROP) -> Vec<String> {
+        let paths = Self::read_drop_paths(hdrop);
+        unsafe { DragFinish(hdrop); }
+        paths
+    }
+
+    fn read_drop_paths(hdrop: HDROP) -> Vec<String> {
         let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
         let mut paths = Vec::new();
         for i in 0..count {
@@ -3962,7 +4034,10 @@ impl HostState {
                 paths.push(String::from_utf16_lossy(&buf[..got]));
             }
         }
-        unsafe { DragFinish(hdrop); }
+        paths
+    }
+
+    fn pin_paths(&mut self, paths: Vec<String>) {
         if paths.is_empty() {
             return;
         }
@@ -4134,7 +4209,10 @@ impl HostState {
         self.bar_state.from_dock = from_dock;
         self.bar_state.pending_power = None;
         self.bar_state.start_scroll = 0;
-        self.bar_state.width = if matches!(page, BarPage::Start | BarPage::Search) {
+        let display = &self.monitors[mon_idx].display;
+        self.bar_state.width = if page == BarPage::Search {
+            (display.bounds.width() as f32 / display.scale as f32 - 24.).clamp(360., 624.)
+        } else if page == BarPage::Start {
             412.0
         } else {
             366.0
@@ -4144,7 +4222,7 @@ impl HostState {
             BarPage::Power => 140.0,
             BarPage::Calendar => 440.0,
             BarPage::Start => 532.0,
-            BarPage::Search => 476.0,
+            BarPage::Search => (display.bounds.height() as f32 / display.scale as f32 - 70.).clamp(215., 464.),
             BarPage::Tray => 280.0,
             BarPage::Wifi => 420.0,
             _ => 420.0,
@@ -4156,8 +4234,15 @@ impl HostState {
         }
         if matches!(page, BarPage::Start | BarPage::Search) {
             self.bar_state.search.clear();
-            self.bar_state.search.focused = true;
-            if !self.cached_programs.is_empty() {
+            self.bar_state.search.focus_caret(clock::tick_ms());
+            self.bar_state.search.placeholder = if page == BarPage::Search { "搜索应用、桌面、文件和设置" } else { "搜索应用" }.into();
+            if page == BarPage::Search {
+                self.bar_state.search_tab = 0;
+                self.bar_state.search_selected = 0;
+                self.bar_state.catalog_items = self.cached_programs.clone();
+                self.bar_state.catalog_loading = true;
+                self.bg_worker.send(BgCmd::ScanSearch);
+            } else if !self.cached_programs.is_empty() {
                 self.bar_state.catalog_items = self.cached_programs.clone();
                 self.bar_state.catalog_loading = false;
                 let missing: Vec<String> = self
@@ -4213,7 +4298,9 @@ impl HostState {
         let disp = self.monitors[mon_idx].display.clone();
         let w = (self.bar_state.width as f64 * disp.scale).round() as i32;
         let h = (self.bar_state.height as f64 * disp.scale).round() as i32;
-        let (x, y, ox, oy) = self.place_bar_window(mon_idx, anchor, w, h);
+        let (x, y, ox, oy) = if page == BarPage::Search {
+            (disp.bounds.left + (disp.bounds.width() - w) / 2, disp.bounds.top + (disp.bounds.height() - h) * 2 / 5, 0.5, 0.5)
+        } else { self.place_bar_window(mon_idx, anchor, w, h) };
         self.bar_win.monitor_idx = mon_idx;
         self.bar_win.anchor = Some(anchor);
         self.bar_win.closing = false;
@@ -4242,6 +4329,7 @@ impl HostState {
         activate_popup_for_input(self.bar_win.hwnd);
         displays::raise_overlay(self.bar_win.hwnd.0 as isize);
         self.paint_visible_popups();
+        if matches!(page, BarPage::Start | BarPage::Search) { self.focus_search_edit(true); }
         self.submit_glass_sample();
         self.ensure_anim_timer();
         self.update_pointer_timer();
@@ -4261,7 +4349,7 @@ impl HostState {
         self.picker_state.page = 0;
         self.picker_state.selected = 0;
         self.picker_state.search.clear();
-        self.picker_state.search.focused = true;
+        self.picker_state.search.focus_caret(clock::tick_ms());
         if !self.cached_programs.is_empty() && self.picker_state.app_items.is_empty() {
             self.picker_state.app_items = self
                 .cached_programs
@@ -4299,11 +4387,25 @@ impl HostState {
         self.sync_input_hooks();
     }
 
+    fn focus_search_edit(&self, clear: bool) {
+        if matches!(self.bar_state.page, BarPage::Start | BarPage::Search) && let Some(edit) = self.search_edit {
+            let scale = self.monitors[self.bar_win.monitor_idx].display.scale as f32;
+            let sr = self.bar_state.search_rect;
+            let x = crate::widgets::search_caret_x(&self.dev, sr, &self.bar_state.search);
+            crate::picker_edit::focus(edit, (x * scale).round() as i32,
+                ((sr.bottom - 3.) * scale).round() as i32, clear);
+            let search = &self.bar_state.search;
+            if !search.composing {
+                crate::picker_edit::place_caret(edit, search.text.chars().take(search.caret).map(char::len_utf16).sum());
+            }
+        }
+    }
+
     fn focus_picker_search(&self, clear: bool) {
         if let Some(edit) = self.picker_edit {
             let scale = self.monitors[self.picker_win.monitor_idx].display.scale as f32;
             let sr = self.picker_state.search_rect;
-            crate::picker_edit::focus(edit, ((sr.left + 36.0) * scale).round() as i32,
+            crate::picker_edit::focus(edit, (crate::widgets::search_caret_x(&self.dev, sr, &self.picker_state.search) * scale).round() as i32,
                 ((sr.bottom - 3.0) * scale).round() as i32, clear);
         }
     }
@@ -4439,6 +4541,21 @@ impl HostState {
         }
     }
 
+    fn load_search_icons(&mut self) {
+        let mut missing = Vec::new();
+        for (hit, _) in &self.bar_state.hits {
+            if let BarHit::CatalogItem(i) = hit
+                && let Some(entry) = self.bar_state.catalog_items.get(*i)
+                && !entry.is_folder && !entry.icon_path.is_empty()
+                && !self.bar_state.catalog_icons.contains_key(&entry.icon_path)
+            {
+                missing.push(entry.icon_path.clone());
+                self.bar_state.catalog_icons.insert(entry.icon_path.clone(), None);
+            }
+        }
+        if !missing.is_empty() { self.bg_worker.send(BgCmd::LoadCatalogIcons(missing)); }
+    }
+
     fn handle_dock_click(&mut self, mon_idx: usize, slot_idx: usize, hit: DockHit) {
         let now_ms = clock::tick_ms();
         self.monitors[mon_idx].dock_state.trigger_bounce(slot_idx, now_ms);
@@ -4463,10 +4580,9 @@ impl HostState {
                 }
             }
             DockHit::Launchpad => self.open_picker(mon_idx, true),
-            DockHit::Search => {
-                self.begin_close_all_popups();
-                let _ = shell_commands::open_windows_search();
-            }
+            DockHit::Search => self.open_bar_panel_anchored(
+                mon_idx, BarPage::Search, anchor, true, None, Some(DockHit::Search),
+            ),
             DockHit::TaskView => {
                 self.begin_close_all_popups();
                 let _ = shell_commands::open_task_view();
@@ -4675,6 +4791,7 @@ impl HostState {
             SettingsHit::Finish(f) => next.finish = f,
             SettingsHit::Edge(e) => next.edge = e,
             SettingsHit::Tone(t) => next.tone = t,
+            SettingsHit::Island(style) => next.island = style,
             SettingsHit::MenuHide(m) => next.menu_hide = m,
             SettingsHit::SliderIconSize => {
                 let frac = slider_frac(rect, x_dip);
@@ -4935,6 +5052,13 @@ impl HostState {
                     let _ = tray::open_explorer_overflow();
                 });
             }
+            BarHit::SearchTab(tab) => {
+                self.bar_state.search_tab = tab;
+                self.bar_state.search_selected = 0;
+                self.bar_state.start_scroll = 0;
+                self.focus_search_edit(false);
+                self.paint_visible_popups();
+            }
             BarHit::CatalogItem(i) => {
                 if let Some(entry) = self.bar_state.catalog_items.get(i).cloned() {
                     self.begin_close_bar_panel();
@@ -4957,22 +5081,26 @@ impl HostState {
                 let _ = shell_commands::show_desktop();
             }
             BarHit::SearchBox => {
-                self.bar_state.search.focused = true;
+                crate::widgets::search_click(&self.dev, self.bar_state.search_rect, &mut self.bar_state.search, x_dip);
+                self.bar_state.search.focus_caret(clock::tick_ms());
                 activate_popup_for_input(self.bar_win.hwnd);
                 let scale = self.monitors[self.bar_win.monitor_idx].display.scale;
                 let sr = self.bar_state.search_rect;
+                self.focus_search_edit(false);
                 self.bar_state.search.anchor_ime_window(
                     self.bar_win.hwnd.0 as isize,
-                    ((sr.left + 36.0) as f64 * scale).round() as i32,
+                    (f64::from(crate::widgets::search_caret_x(&self.dev, sr, &self.bar_state.search)) * scale).round() as i32,
                     ((sr.bottom + 2.0) as f64 * scale).round() as i32,
                 );
                 self.paint_visible_popups();
             }
             BarHit::ClearSearch => {
                 self.bar_state.search.clear();
-                self.bar_state.search.focused = true;
+                self.bar_state.search.focus_caret(clock::tick_ms());
                 self.bar_state.start_scroll = 0;
                 activate_popup_for_input(self.bar_win.hwnd);
+                self.bar_state.search_selected = 0;
+                self.focus_search_edit(true);
                 self.paint_visible_popups();
             }
             BarHit::PowerAction(act) => match act {
@@ -5006,7 +5134,7 @@ impl HostState {
         let suppress = m.fullscreen && !self.prefs.allow_in_fullscreen;
         suppress
             || hide_menu(self.prefs.menu_hide, m.fullscreen)
-            || (self.prefs.hide_menu_on_maximize && m.covered)
+            || (self.prefs.hide_menu_on_maximize && m.maximized)
     }
 
     fn hide_dock_for(&self, mon_idx: usize) -> bool {
@@ -5099,6 +5227,7 @@ impl HostState {
         if visible {
             unsafe { let _ = ShowWindow(dh, SW_SHOWNOACTIVATE); }
             displays::raise_overlay(dh.0 as isize);
+            self.islands.raise_on(idx);
             if animate && !self.opts.reduce_motion {
                 self.monitors[idx]
                     .dock_anim
@@ -5138,26 +5267,28 @@ impl HostState {
             return;
         }
         self.monitors[idx].bar_visible = visible;
-        let dist = MENU_BAR_HEIGHT_DIP as f64 + 6.0;
+        self.monitors[idx].bar_closing = !visible && animate && !self.opts.reduce_motion;
+        // Use the reversible opacity curve as the two groups’ horizontal travel.
         if visible {
-            unsafe { let _ = ShowWindow(bh, SW_SHOWNOACTIVATE); }
-            displays::raise_overlay(bh.0 as isize);
             if animate && !self.opts.reduce_motion {
                 self.monitors[idx]
                     .bar_anim
-                    .play_slide(0, -1, dist, true, 155, 125, false, false);
+                    .play_slide(0, 0, 1., true, 230, 215, true, false);
                 self.ensure_anim_timer();
             } else {
                 self.monitors[idx]
                     .bar_anim
-                    .play_slide(0, -1, dist, true, 155, 125, false, true);
+                    .play_slide(0, 0, 1., true, 230, 215, true, true);
             }
             self.paint_menu_bar(idx);
+            unsafe { let _ = ShowWindow(bh, SW_SHOWNOACTIVATE); }
+            displays::raise_overlay(bh.0 as isize);
+            self.islands.raise_on(idx);
             self.submit_glass_sample();
         } else if animate && !self.opts.reduce_motion {
             self.monitors[idx]
                 .bar_anim
-                .play_slide(0, -1, dist, false, 155, 125, false, false);
+                .play_slide(0, 0, 1., false, 230, 215, true, false);
             self.ensure_anim_timer();
         } else {
             self.monitors[idx].bar_anim.active = false;
@@ -5213,13 +5344,21 @@ impl HostState {
         let geoms: Vec<idock_core::layout::DisplayGeom> =
             self.monitors.iter().map(|m| m.display.geom()).collect();
         let disps: Vec<Display> = self.monitors.iter().map(|m| m.display.clone()).collect();
-        let (fronts, obstacles) = windows_api::local_fronts(&disps);
+        let (fronts, obstacles, maximized) = windows_api::local_fronts(&disps);
+        if let Some(guard) = &mut self.guard {
+            let overlays = disps.iter().zip(&maximized)
+                .filter(|(_, zoomed)| self.prefs.top_bar && self.prefs.hide_menu_on_maximize && **zoomed)
+                .map(|(d, _)| d.device.clone()).collect();
+            guard.sync_menu(self.prefs.top_bar, overlays);
+        }
         self.stage_coverage(obstacles);
 
         for i in 0..self.monitors.len() {
             let full = covers_display(fronts[i], &geoms[i], false);
             let max_cov = covers_display(fronts[i], &geoms[i], true);
             let changed = full != self.monitors[i].fullscreen || max_cov != self.monitors[i].covered;
+            let menu_changed = maximized[i] != self.monitors[i].maximized || full != self.monitors[i].fullscreen;
+            self.monitors[i].maximized = maximized[i];
             self.monitors[i].fullscreen = full;
             self.monitors[i].covered = max_cov;
 
@@ -5260,11 +5399,16 @@ impl HostState {
 
             if self.prefs.top_bar && !self.opts.probe {
                 let hide_m = self.hide_menu_for(i);
+                if menu_changed {
+                    self.monitors[i].menu_exposed = false;
+                    self.monitors[i].menu_intent = EdgeIntent::default();
+                    self.monitors[i].menu_leave_after = 0;
+                }
                 let want_menu = if !hide_m {
                     true
                 } else if suppress {
                     false
-                } else if changed {
+                } else if menu_changed {
                     false
                 } else {
                     self.monitors[i].menu_exposed
@@ -5279,6 +5423,55 @@ impl HostState {
         self.sync_input_hooks();
     }
 
+    fn watching_panels(&self) -> bool {
+        self.islands.expanded() || [&self.bar_win, &self.settings_win, &self.picker_win,
+            &self.gallery_win, &self.context_win].iter().any(|w| w.visible && !w.closing)
+    }
+
+    fn dismiss_outside(&mut self, x: i32, y: i32) {
+        if !self.watching_panels() { return; }
+        // A new button press is independent of stale slider / Dock drag flags.
+        // Native tray popups have their own lifetime, not a global dismissal veto.
+        if self.islands.dismiss_outside(x, y) { self.ensure_anim_timer(); }
+
+        let local = |win: &PopupWindow| {
+            if !win.visible || win.closing { return None; }
+            let bounds = displays::get_window_rect(win.hwnd.0 as isize)?;
+            if !bounds.contains(x, y) { return None; }
+            let scale = self.monitors[win.monitor_idx].display.scale as f32;
+            Some(((x-bounds.left) as f32/scale, (y-bounds.top) as f32/scale,
+                bounds.width() as f32/scale, bounds.height() as f32/scale))
+        };
+        let inside = |win: &PopupWindow, inset: [f32; 4], radius: f32| {
+            local(win).is_some_and(|(x,y,w,h)| {
+                inside_panel(x,y,[inset[0],inset[1],w-inset[2],h-inset[3]],radius)
+            })
+        };
+        // The original trigger handles its own toggle on release.
+        let trigger = |win: &PopupWindow| win.anchor.is_some_and(|a| a.anchor_rect.contains(x, y));
+        let context = inside(&self.context_win, [12.; 4], 12.);
+        let bar = inside(&self.bar_win, [14., 9., 14., 17.], 9. + self.prefs.roundness as f32 * 0.165);
+        let settings = inside(&self.settings_win, [16.; 4], 18.);
+        let picker = local(&self.picker_win).is_some_and(|(px,py,w,h)| {
+            let sheet = crate::panels::picker_bounds(w,h);
+            inside_panel(px,py,[sheet.left,sheet.top,sheet.right,sheet.bottom],32.)
+        });
+        let gallery = local(&self.gallery_win).is_some_and(|(px,py,w,h)| {
+            match self.gallery_state.mode {
+                GalleryMode::Overview => self.gallery_state.hit_test(px,py) != GalleryHit::Backdrop,
+                GalleryMode::Preview => inside_panel(px,py,[12.,12.,w-12.,h-12.],14.),
+                _ => true,
+            }
+        });
+        let keep_bar = bar || trigger(&self.bar_win);
+        let keep_context = context || trigger(&self.context_win);
+        if !keep_context { self.begin_close_context_menu(); }
+        if !keep_bar && !context { self.begin_close_bar_panel(); }
+        if !settings && !context { self.begin_close_settings(); }
+        if !picker { self.begin_close_picker(); }
+        if !gallery && !self.switch_active { self.begin_close_gallery(); }
+    }
+
     fn drain_hook_events(&mut self) {
         let mut events = Vec::new();
         if let Some(ref hooks) = self.input_hooks {
@@ -5288,6 +5481,18 @@ impl HostState {
         }
         for ev in events {
             match ev {
+                InputHookEvent::PointerDown(x, y) => self.dismiss_outside(x, y),
+                InputHookEvent::ToggleSearch => {
+                    let mut pt = POINT::default();
+                    unsafe { let _ = GetCursorPos(&mut pt); }
+                    let idx = self.monitors.iter().position(|m| m.display.bounds.contains(pt.x,pt.y)).unwrap_or(0);
+                    if self.bar_win.visible && !self.bar_win.closing && self.bar_state.page == BarPage::Search {
+                        self.begin_close_bar_panel();
+                    } else {
+                        let anchor = self.menubar_hit_anchor(idx, MenuBarHit::Search);
+                        self.open_bar_panel_anchored(idx, BarPage::Search, anchor, false, None, None);
+                    }
+                }
                 InputHookEvent::ToggleStart => {
                     let anchor = self.dock_hit_anchor(0, DockHit::Start);
                     self.open_bar_panel_anchored(
@@ -5543,6 +5748,7 @@ unsafe extern "system" fn host_wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     let mut handled: Option<LRESULT> = None;
+    let mut island_drag = None;
 
     HOST.with(|cell| {
         let Ok(mut borrow) = cell.try_borrow_mut() else {
@@ -5553,6 +5759,48 @@ unsafe extern "system" fn host_wndproc(
         };
         let raw = hwnd.0 as isize;
         let role = host.hwnd_roles.get(&raw).copied();
+
+        // No-activate windows and forwarded clicks need no focus change to dismiss.
+        if matches!(msg, WM_LBUTTONDOWN | windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN
+            | windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN)
+        {
+            host.panel_buttons_down = true;
+            if host.watching_panels() && let Some(bounds) = displays::get_window_rect(raw) {
+                let (px, py) = lparam_xy(lparam);
+                host.dismiss_outside(bounds.left + px, bounds.top + py);
+            }
+        }
+        if let Some(result) = host.islands.message(hwnd, msg, wparam, lparam) {
+            use windows::Win32::UI::WindowsAndMessaging::{WM_MBUTTONDOWN, WM_MBUTTONUP};
+            island_drag = host.islands.take_drag();
+            if msg == WM_MOUSEMOVE {
+                host.ensure_anim_timer();
+            } else if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL
+                | WM_CAPTURECHANGED | WM_MBUTTONUP | WM_MBUTTONDOWN | WM_KEYDOWN
+                | WM_DROPFILES | WM_CLOSE | island::DRAG_EVENT) {
+                host.update_islands();
+            }
+            handled = Some(result);
+            return;
+        }
+
+        if matches!(msg, WM_CHAR | WM_KEYDOWN | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION | crate::picker_edit::SYNC | WM_ACTIVATE) {
+            let search = match role {
+                Some(WindowRole::Picker) if host.picker_win.visible && !host.picker_win.closing => Some(&mut host.picker_state.search),
+                Some(WindowRole::BarPanel) if host.bar_win.visible && !host.bar_win.closing
+                    && matches!(host.bar_state.page, BarPage::Start | BarPage::Search) => Some(&mut host.bar_state.search),
+                _ => None,
+            };
+            if let Some(search) = search {
+                if msg == WM_ACTIVATE && wparam.0 & 0xffff == 0 {
+                    search.focused = false;
+                    search.caret_visible = false;
+                } else {
+                    search.focus_caret(clock::tick_ms());
+                }
+                if msg == WM_ACTIVATE { host.paint_visible_popups(); }
+            }
+        }
 
         // Check SHELLHOOK HSHELL_GETMINRECT
         if let Some(ref sh) = host.shell_hook
@@ -5610,6 +5858,9 @@ unsafe extern "system" fn host_wndproc(
             WM_NCHITTEST => {
                 let (sx, sy) = lparam_xy(lparam);
                 match role {
+                    Some(WindowRole::MenuBar(i)) if !host.monitors[i].bar_visible || host.monitors[i].bar_anim.active => {
+                        handled = Some(LRESULT(HTTRANSPARENT as isize));
+                    }
                     Some(WindowRole::Stage(i)) => {
                         let mut pt = POINT { x: sx, y: sy };
                         if unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool() {
@@ -5716,9 +5967,7 @@ unsafe extern "system" fn host_wndproc(
                         )
                     )
                     && !host.hwnd_roles.contains_key(&other_hwnd)
-                    && !host.tray_tracker.is_active()
-                    && host.dock_press.is_none()
-                    && host.grip_drag.is_none()
+                    && !(host.tray_tracker.is_active() && role == Some(WindowRole::BarPanel) && host.bar_state.page == BarPage::Tray)
                 {
                     // Click-outside dismissal (`BarPanel` / `Settings` / `Picker` / `ContextMenu`):
                     // Panels stay open while moving mouse, and smoothly close when clicking outside!
@@ -5814,7 +6063,7 @@ unsafe extern "system" fn host_wndproc(
                 handled = Some(LRESULT(0));
             }
             WM_APP_EVENT_MOTION if hwnd == host.main_hwnd => {
-                if host.prefs.stage_manager && !host.coverage_debounce_armed {
+                if (host.prefs.stage_manager || host.prefs.hide_menu_on_maximize) && !host.coverage_debounce_armed {
                     host.coverage_debounce_armed = true;
                     unsafe { let _ = SetTimer(Some(host.main_hwnd), TIMER_COVERAGE, 65, None); }
                 }
@@ -5831,6 +6080,23 @@ unsafe extern "system" fn host_wndproc(
             WM_TIMER if hwnd == host.main_hwnd => {
                 match wparam.0 {
                     TIMER_GLASS => {
+                        let now = clock::tick_ms();
+                        // Backup for hardware clicks when a hook isn't available or loses its registration.
+                        let down = host.watching_panels() && unsafe { GetAsyncKeyState(1)<0 || GetAsyncKeyState(2)<0 || GetAsyncKeyState(4)<0 };
+                        if down && !host.panel_buttons_down
+                            && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetCapture() }.is_invalid()
+                        {
+                            let mut pt = POINT::default();
+                            if unsafe { GetCursorPos(&mut pt) }.is_ok() { host.dismiss_outside(pt.x,pt.y); }
+                        }
+                        host.panel_buttons_down = down;
+                        let picker_blink = host.picker_win.visible && !host.picker_win.closing
+                            && host.picker_state.search.blink(now);
+                        let bar_blink = host.bar_win.visible && !host.bar_win.closing
+                            && matches!(host.bar_state.page, BarPage::Search | BarPage::Start)
+                            && host.bar_state.search.blink(now);
+                        if picker_blink || bar_blink { host.paint_visible_popups(); }
+                        host.update_islands();
                         host.poll_glass_results();
                         host.submit_glass_sample();
                     }
@@ -5966,6 +6232,7 @@ unsafe extern "system" fn host_wndproc(
                             let grip_changed = host.monitors[idx].dock_state.grip_hovered != on_grip;
                             let tip_changed = host.monitors[idx].dock_state.hovered_hit != new_hit;
                             host.monitors[idx].dock_state.grip_hovered = on_grip;
+                            if tip_changed { host.monitors[idx].dock_state.tooltip_dark_ink = None; }
                             host.monitors[idx].dock_state.hovered_hit = new_hit;
 
                             if on_grip {
@@ -6234,20 +6501,27 @@ unsafe extern "system" fn host_wndproc(
                                 host.focus_picker_search(false);
                             }
                             PickerHit::SearchBox => {
-                                host.picker_state.search.focused = true;
+                                crate::widgets::search_click(&host.dev, host.picker_state.search_rect,
+                                    &mut host.picker_state.search, px as f32 / scale);
+                                host.picker_state.search.focus_caret(clock::tick_ms());
                                 activate_popup_for_input(hwnd);
                                 host.focus_picker_search(false);
                                 let sr = host.picker_state.search_rect;
+                                let search = &host.picker_state.search;
+                                if let Some(edit) = host.picker_edit.filter(|_| !search.composing) {
+                                    let units = search.text.chars().take(search.caret).map(char::len_utf16).sum();
+                                    crate::picker_edit::place_caret(edit, units);
+                                }
                                 host.picker_state.search.anchor_ime_window(
                                     raw,
-                                    ((sr.left + 36.0) * scale).round() as i32,
+                                    (crate::widgets::search_caret_x(&host.dev, sr, &host.picker_state.search) * scale).round() as i32,
                                     ((sr.bottom + 2.0) * scale).round() as i32,
                                 );
                                 host.paint_visible_popups();
                             }
                             PickerHit::ClearSearch => {
                                 host.picker_state.search.clear();
-                                host.picker_state.search.focused = true;
+                                host.picker_state.search.focus_caret(clock::tick_ms());
                                 host.picker_state.page = 0;
                                 host.picker_state.selected = 0;
                                 activate_popup_for_input(hwnd);
@@ -6549,7 +6823,9 @@ unsafe extern "system" fn host_wndproc(
                 } else if role == Some(WindowRole::BarPanel)
                     && matches!(host.bar_state.page, BarPage::Start | BarPage::Search | BarPage::Tray)
                 {
-                    if delta < 0 {
+                    if host.bar_state.page == BarPage::Search {
+                        host.bar_state.move_result(if delta < 0 { 1 } else { -1 });
+                    } else if delta < 0 {
                         host.bar_state.start_scroll = host.bar_state.start_scroll.saturating_add(1);
                     } else if delta > 0 {
                         host.bar_state.start_scroll = host.bar_state.start_scroll.saturating_sub(1);
@@ -6557,6 +6833,29 @@ unsafe extern "system" fn host_wndproc(
                     host.paint_visible_popups();
                     handled = Some(LRESULT(0));
                 }
+            }
+            crate::picker_edit::SYNC if role == Some(WindowRole::BarPanel) && matches!(host.bar_state.page, BarPage::Start | BarPage::Search) => {
+                if let Some(edit) = host.search_edit.filter(|edit| edit.0 as isize == lparam.0) {
+                    let (text, caret) = crate::picker_edit::read(edit);
+                    let bar = &mut host.bar_state;
+                    if bar.search.text != text {
+                        bar.start_scroll = 0;
+                        bar.search_selected = 0;
+                        bar.search.text = text;
+                    }
+                    bar.search.caret = caret;
+                    match wparam.0 as u32 {
+                        WM_IME_STARTCOMPOSITION => bar.search.on_ime_start(),
+                        WM_IME_COMPOSITION => {
+                            use windows::Win32::UI::Input::Ime::GCS_COMPSTR;
+                            bar.search.on_ime_composition(lparam.0, GCS_COMPSTR.0 as isize);
+                        }
+                        WM_IME_ENDCOMPOSITION => bar.search.on_ime_end(),
+                        _ => {}
+                    }
+                    host.paint_visible_popups();
+                }
+                handled = Some(LRESULT(0));
             }
             crate::picker_edit::SYNC if role == Some(WindowRole::Picker) => {
                 if let Some(edit) = host.picker_edit.filter(|e| e.0 as isize == lparam.0) {
@@ -6589,7 +6888,7 @@ unsafe extern "system" fn host_wndproc(
                     host.picker_state.search.on_ime_start();
                     host.picker_state.search.anchor_ime_window(
                         raw,
-                        ((sr.left + 36.0) * scale).round() as i32,
+                        (crate::widgets::search_caret_x(&host.dev, sr, &host.picker_state.search) * scale).round() as i32,
                         ((sr.bottom + 2.0) * scale).round() as i32,
                     );
                 } else if role == Some(WindowRole::BarPanel) {
@@ -6598,7 +6897,7 @@ unsafe extern "system" fn host_wndproc(
                     host.bar_state.search.on_ime_start();
                     host.bar_state.search.anchor_ime_window(
                         raw,
-                        ((sr.left + 36.0) * scale).round() as i32,
+                        (crate::widgets::search_caret_x(&host.dev, sr, &host.bar_state.search) * scale).round() as i32,
                         ((sr.bottom + 2.0) * scale).round() as i32,
                     );
                 }
@@ -6663,7 +6962,8 @@ unsafe extern "system" fn host_wndproc(
                         let mut next = host.prefs.clone();
                         next.icon_size = initial;
                         host.apply_preferences(next);
-                    } else if role == Some(WindowRole::Picker) && host.picker_state.search.composing {
+                    } else if (role == Some(WindowRole::Picker) && host.picker_state.search.composing)
+                        || (role == Some(WindowRole::BarPanel) && host.bar_state.search.composing) {
                         // Let Windows IME cancel active composition cleanly first
                     } else {
                         host.begin_close_all_popups();
@@ -6780,13 +7080,26 @@ unsafe extern "system" fn host_wndproc(
                 } else if role == Some(WindowRole::BarPanel)
                     && matches!(host.bar_state.page, BarPage::Start | BarPage::Search)
                 {
-                    if vk == VK_RETURN.0 && !host.bar_state.search.composing {
+                    if host.bar_state.page == BarPage::Search && !host.bar_state.search.composing
+                        && matches!(vk, 13 | 38 | 40 | 33 | 34)
+                    {
+                        let bar = &mut host.bar_state;
+                        if vk == VK_RETURN.0 {
+                            if let Some(&idx) = bar.search_matches().get(bar.search_selected) {
+                                host.handle_bar_click(BarHit::CatalogItem(idx), Default::default(), 0.);
+                            }
+                        } else {
+                            bar.move_result(match vk { 38 => -1, 40 => 1, 33 => -6, _ => 6 });
+                            host.paint_visible_popups();
+                        }
+                        handled = Some(LRESULT(0));
+                    } else if vk == VK_RETURN.0 && !host.bar_state.search.composing {
                         let q = host.bar_state.search.text.trim().to_lowercase();
                         if let Some(entry) = host
                             .bar_state
                             .catalog_items
                             .iter()
-                            .find(|it| q.is_empty() || it.label.to_lowercase().contains(&q))
+                            .find(|it| q.is_empty() || crate::panels::matches_name(&it.label, &q))
                             .cloned()
                         {
                             host.begin_close_bar_panel();
@@ -6811,6 +7124,7 @@ unsafe extern "system" fn host_wndproc(
         }
     });
 
+    if let Some(path) = island_drag { island::drag_file(hwnd, &path); }
     if let Some(res) = handled {
         res
     } else {

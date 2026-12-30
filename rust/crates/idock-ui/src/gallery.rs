@@ -56,7 +56,7 @@ pub enum GalleryHit {
 /// - `Switch`: macOS `Cmd+Tab` floating glass icon-strip HUD with spring-sliding squircle highlight
 ///   and expandable App Exposé live-thumbnail strip (`↑`/`↓`).
 /// - `Overview`: macOS Mission Control full-screen veil, floating live-glass top pill, airy live
-///   thumbnail cards with bottom-centered floating App Icon badges and luminous selection rings.
+///   thumbnail cards with a separate icon and title row and luminous selection rings.
 /// - `Stage`: macOS persistent Stage Manager — frameless 3D-perspective tilted window cards
 ///   floating directly on the desktop edge with stacked multi-window deck peeks, user-finish
 ///   specular glass rims, and signature floating 36×36 real app icons at the bottom-left corner.
@@ -817,7 +817,7 @@ impl WindowGalleryState {
     }
 
     /// macOS Mission Control (`Win+Tab`): matches the user's selected `prefs.finish` with a
-    /// floating live-glass header pill, airy rounded live-thumbnail cards, and floating App Icon badges!
+    /// Glass header, live thumbnails and a separate application row.
     #[allow(clippy::too_many_arguments)]
     fn render_macos_overview(
         &mut self,
@@ -942,7 +942,7 @@ impl WindowGalleryState {
                 left: card.left,
                 top: card.top,
                 right: card.right,
-                bottom: card.bottom - 34.0,
+                bottom: card.bottom - 44.0,
             };
             if !high_contrast {
                 let sh_r = D2D_RECT_F {
@@ -993,29 +993,10 @@ impl WindowGalleryState {
             self.thumb_slots.push((idx, inner_thumb));
 
             let item = &self.cards[idx];
-            // Fallback centered icon behind live DWM thumbnail
-            let tcx = (inner_thumb.left + inner_thumb.right) * 0.5;
-            let tcy = (inner_thumb.top + inner_thumb.bottom) * 0.5;
-            let big_ir = D2D_RECT_F { left: tcx - 24.0, top: tcy - 24.0, right: tcx + 24.0, bottom: tcy + 24.0 };
-            draw_app_art(dev, rt, big_ir, &item.app_name, item.icon.as_ref())?;
-
-            // Signature macOS Mission Control floating App Icon straddling bottom-center!
-            let badge_cx = (thumb_r.left + thumb_r.right) * 0.5;
-            let badge_cy = thumb_r.bottom - 2.0;
-            let sm_ir = D2D_RECT_F {
-                left: badge_cx - 17.0,
-                top: badge_cy - 17.0,
-                right: badge_cx + 17.0,
-                bottom: badge_cy + 17.0,
-            };
+            // DWM composites above the Direct2D surface. Keep all controls outside its destination.
+            let (sm_ir, title_rect, close_r) = overview_footer(card);
             draw_app_art(dev, rt, sm_ir, &item.app_name, item.icon.as_ref())?;
 
-            let close_r = D2D_RECT_F {
-                left: thumb_r.right - 28.0,
-                top: thumb_r.top + 8.0,
-                right: thumb_r.right - 6.0,
-                bottom: thumb_r.top + 30.0,
-            };
             self.hits.push((GalleryHit::CloseCard(idx), close_r));
             let chv = if self.hovered == Some(GalleryHit::CloseCard(idx)) { 1.0 } else { 0.0 };
             let cbg = Some(if chv > 0.5 {
@@ -1034,11 +1015,11 @@ impl WindowGalleryState {
                 dev,
                 rt,
                 title,
-                D2D_RECT_F { left: card.left + 8.0, top: thumb_r.bottom + 17.0, right: card.right - 8.0, bottom: card.bottom + 4.0 },
+                title_rect,
                 12.5,
                 if is_sel { FontWeight::SemiBold } else { FontWeight::Normal },
                 text_pal.ink,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
             )?;
         }
 
@@ -1431,9 +1412,29 @@ impl WindowGalleryState {
     }
 }
 
+fn overview_footer(card: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
+    let cy = card.bottom - 20.;
+    let icon = D2D_RECT_F { left: card.left + 4., top: cy - 16., right: card.left + 36., bottom: cy + 16. };
+    let close = D2D_RECT_F { left: card.right - 26., top: cy - 11., right: card.right - 4., bottom: cy + 11. };
+    let title = D2D_RECT_F { left: icon.right + 9., right: close.left - 8., top: cy - 12., bottom: cy + 12. };
+    (icon, title, close)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_controls_clear_live_preview() {
+        for width in [180., 440.] {
+            let rect = D2D_RECT_F { left: 10., top: 10., right: 10. + width, bottom: 150. };
+            let (icon, title, close) = overview_footer(rect);
+            assert!(icon.right < title.left && title.right < close.left);
+            for part in [icon, title, close] {
+                assert!(part.top > rect.bottom - 44. && part.bottom <= rect.bottom);
+            }
+        }
+    }
 
     #[test]
     fn preview_sheet_size_is_compact_not_fullscreen() {

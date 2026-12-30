@@ -9,11 +9,22 @@ idock-core.workspace = true
 idock-glass.workspace = true
 idock-win32.workspace = true
 windows-core.workspace = true
+windows-collections = "0.2"
 windows-numerics.workspace = true
 
 [dependencies.windows]
 workspace = true
 features = [
+    "Media_Control",
+    "ApplicationModel_DataTransfer",
+    "Storage_Streams",
+    "Graphics_Imaging",
+    "Win32_System_WinRT",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_Ole",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Direct2D",

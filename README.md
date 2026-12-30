@@ -15,7 +15,7 @@
 
 ## 快速开始
 
-1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/latest)，双击安装。已内置 .NET 8 桌面运行时，仅安装到当前用户。
+1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/latest)，双击安装。0.0.4 采用 Rust 原生桌面版，内嵌 Inter 字体，无需安装 .NET，仅安装到当前用户。
 2. **先体验**　在开始菜单打开「iDock 预览」。它保留系统任务栏，不保存修改，也不接管 Windows 键。
 3. **正式使用**　退出预览，双击桌面的 iDock。默认在登录 Windows 后启动。点击 Dock 右侧方块，打开「iDock 设置 → 外观」，即可关闭「开机自启动」。关闭不影响当前会话，更新时保留选择。
 
@@ -198,11 +198,11 @@ Get-FileHash .\iDock-*-Setup-x64.exe -Algorithm SHA256
 
 ## 开发与贡献
 
-在 Windows 11 x64 安装 .NET 8 SDK 和 PowerShell 7，进入仓库根目录后执行以下命令。
+在 Windows 11 x64 安装 Rust stable MSVC、Visual Studio C++ 构建工具、.NET 8 SDK（旧版兼容性测试） 和 PowerShell 7，进入仓库根目录后执行以下命令。
 
 ```powershell
 pwsh -File packaging/Test-Build.ps1
-dotnet run --project src/iDock.csproj -c Release -- --preview
+cargo run --manifest-path rust/Cargo.toml --locked -p idock-app -- --preview
 ```
 
 [贡献指南](CONTRIBUTING.md) · [签名与发布](packaging/README.md) · [安全反馈](SECURITY.md) · [设计目标](GOAL.md) · [测试说明](DONE.md)

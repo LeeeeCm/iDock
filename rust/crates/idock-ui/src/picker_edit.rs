@@ -46,6 +46,12 @@ pub fn focus(edit: HWND, x: i32, y: i32, clear: bool) {
     }
 }
 
+pub fn place_caret(edit: HWND, utf16: usize) {
+    unsafe {
+        SendMessageW(edit, 0xb1 /* EM_SETSEL */, Some(WPARAM(utf16)), Some(LPARAM(utf16 as isize)));
+    }
+}
+
 pub fn read(edit: HWND) -> (String, usize) {
     unsafe {
         let mut buf = [0u16; 513];

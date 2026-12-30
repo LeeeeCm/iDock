@@ -598,6 +598,7 @@ unsafe extern "system" fn appbar_wndproc(
 
 /// Guard-owned multi-monitor top menu reservation manager matching `MenuReservations`.
 pub struct MenuReservations {
+    overlays: Vec<String>,
     active: HashMap<String, Claim>,
     bars: HashMap<String, MenuAppBar>,
     declined: HashMap<String, (PixelRect, i32)>,
@@ -616,6 +617,7 @@ pub struct MenuReservations {
 impl MenuReservations {
     pub fn new(listener_hwnd: isize) -> Self {
         Self {
+            overlays: Vec::new(),
             active: HashMap::new(),
             bars: HashMap::new(),
             declined: HashMap::new(),
@@ -630,6 +632,10 @@ impl MenuReservations {
             retry_deadline: None,
             listener_hwnd,
         }
+    }
+
+    pub fn set_overlays(&mut self, devices: Vec<String>) {
+        self.overlays = devices;
     }
 
     pub fn on_tray_change(&mut self) {
@@ -689,7 +695,7 @@ impl MenuReservations {
             .bars
             .iter()
             .filter_map(|(dev, bar)| {
-                let still_valid = (self.enabled || keep_releasing)
+                let still_valid = !self.overlays.contains(dev) && (self.enabled || keep_releasing)
                     && screens
                         .iter()
                         .any(|d| d.device == *dev && d.bounds == bar.bounds && d.menu_height() == bar.height);
@@ -708,7 +714,7 @@ impl MenuReservations {
             return;
         }
         for screen in screens {
-            if self.bars.contains_key(&screen.device)
+            if self.overlays.contains(&screen.device) || self.bars.contains_key(&screen.device)
                 || self.declined.get(&screen.device) == Some(&(screen.bounds, screen.menu_height()))
                 || screen.work.top != screen.bounds.top
             {
@@ -796,13 +802,13 @@ impl MenuReservations {
             self.declined.remove(&dev);
         }
 
-        let need_bar_sync = !self.enabled
-            || self.bars.len() != screens.len()
-            || screens.iter().any(|d| {
-                self.bars
-                    .get(&d.device)
-                    .is_none_or(|b| b.bounds != d.bounds || b.height != d.menu_height())
-            });
+        let need_bar_sync = !self.enabled || screens.iter().any(|d| {
+            if self.overlays.contains(&d.device) {
+                self.bars.contains_key(&d.device)
+            } else {
+                self.bars.get(&d.device).is_none_or(|b| b.bounds != d.bounds || b.height != d.menu_height())
+            }
+        }) || self.bars.keys().any(|dev| !screens.iter().any(|d| &d.device == dev));
         if need_bar_sync {
             self.register_bars(&screens);
             screens = Display::all();
@@ -824,7 +830,7 @@ impl MenuReservations {
                     applied: screen.menu_height(),
                 });
             }
-            let (top, next) = plan_menu_top(screen, claim, self.enabled);
+            let (top, next) = plan_menu_top(screen, claim, self.enabled && !self.overlays.contains(&screen.device));
             if top != screen.work.top {
                 let repair = was_enabled
                     && self.enabled

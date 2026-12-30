@@ -100,6 +100,8 @@ pub struct DockStripState {
     pub pointer_in_strip: bool,
     pub pointer_in_dot: bool,
     pub hovered_hit: Option<DockHit>,
+    pub tooltip_bounds: std::cell::Cell<Option<D2D_RECT_F>>,
+    pub tooltip_dark_ink: Option<bool>,
     pub suppress_tooltip: bool,
     pub grip_hovered: bool,
     pub grip_active: bool,
@@ -137,6 +139,8 @@ impl DockStripState {
             pointer_in_strip: false,
             pointer_in_dot: false,
             hovered_hit: None,
+            tooltip_bounds: Default::default(),
+            tooltip_dark_ink: None,
             suppress_tooltip: false,
             grip_hovered: false,
             grip_active: false,
@@ -155,6 +159,13 @@ impl DockStripState {
     }
 
     pub fn palette_for(&self, adaptive_dark: Option<bool>) -> ThemePalette {
+        // A stale sample from another finish must never override an opaque fill.
+        if self.high_contrast || self.prefs.finish == Finish::Black {
+            return ThemePalette::glass_ink(false, true);
+        }
+        if self.prefs.finish == Finish::Frost {
+            return ThemePalette::glass_ink(true, true);
+        }
         if let Some(dark) = adaptive_dark {
             return ThemePalette::glass_ink(dark, true);
         }
@@ -175,7 +186,7 @@ impl DockStripState {
         let rise = lens_overflow(size as f64, max_zoom_frac, BOUNCE_LIFT)
             .ceil()
             .max(44.0) as f32
-            + 22.0; // extra transparent headroom for 100% magnification, click hop, and tooltip pill!
+            + 22.0; // extra transparent headroom for 100% magnification, click hop, and hover text
 
         let options = usize::from(self.prefs.search)
             + usize::from(self.prefs.task_view)
@@ -782,7 +793,7 @@ impl DockStripState {
         match hit {
             DockHit::Start => Some("开始".into()),
             DockHit::Launchpad => Some("桌面菜单".into()),
-            DockHit::Search => Some("Windows 搜索".into()),
+            DockHit::Search => Some("iDock 搜索".into()),
             DockHit::TaskView => Some("任务视图".into()),
             DockHit::SizeGrip => Some("拖动调整大小 · 双击恢复默认".into()),
             DockHit::Overflow => Some("更多应用".into()),
@@ -884,8 +895,10 @@ impl DockStripState {
         } else {
             rule_col
         };
-        let grip_brush = unsafe { rt.CreateSolidColorBrush(&d2d_color(grip_col), None)? };
-        let rule_brush = unsafe { rt.CreateSolidColorBrush(&d2d_color(rule_col), None)? };
+        let rule_brush = |rect, color| {
+            let ink = dev.ink.borrow_mut().resolve(rect, color);
+            unsafe { rt.CreateSolidColorBrush(&d2d_color(ink), None) }
+        };
 
         let grip_idx = layout.slots.iter().position(|(h, _)| *h == DockHit::SizeGrip);
         let div_left = grip_idx.and_then(|g| g.checked_sub(1));
@@ -899,7 +912,7 @@ impl DockStripState {
                     radiusX: 1.0,
                     radiusY: 1.0,
                 },
-                &grip_brush,
+                &rule_brush(div_win, grip_col)?,
             );
             if let Some(rx) = layout.recent_rule_x {
                 let first_recent = layout.slots.iter().position(|(h, _)| {
@@ -915,7 +928,7 @@ impl DockStripState {
                 let r_win = self.strip_to_window_rect(canon);
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT { rect: r_win, radiusX: 1.0, radiusY: 1.0 },
-                    &rule_brush,
+                    &rule_brush(r_win, rule_col)?,
                 );
             }
             if let Some(rx) = layout.bin_rule_x {
@@ -930,7 +943,7 @@ impl DockStripState {
                 let r_win = self.strip_to_window_rect(canon);
                 rt.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT { rect: r_win, radiusX: 1.0, radiusY: 1.0 },
-                    &rule_brush,
+                    &rule_brush(r_win, rule_col)?,
                 );
             }
         }
@@ -1001,6 +1014,7 @@ impl DockStripState {
         unsafe { rt.GetTransform(&mut base_xf) };
         let now_inst = Instant::now();
         let mut deferred_drag_slot: Option<(usize, DockHit, D2D_RECT_F)> = None;
+        self.tooltip_bounds.set(None);
         let mut hovered_tooltip_anchor: Option<(String, D2D_RECT_F)> = None;
 
         for (idx, &(hit, canon_rect)) in layout.slots.iter().enumerate() {
@@ -1105,8 +1119,8 @@ impl DockStripState {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             );
         } else if let Some((label, icon_rect)) = hovered_tooltip_anchor {
-            // 6. Sleek minimalist hover tooltip pill right above the hovered icon!
-            let fmt = dev.ui_format(12.0, FontWeight::Medium)?;
+            // Keep hover text aligned with the magnified icon on every Dock edge.
+            let fmt = dev.ui_format(12.0, FontWeight::SemiBold)?;
             let tw = (dev.measure_text(&label, &fmt, 220.0, 22.0).0 + 18.0).clamp(42.0, 220.0);
             let th = 22.0f32;
             let (win_w, win_h) = if self.prefs.edge.is_side() {
@@ -1114,64 +1128,61 @@ impl DockStripState {
             } else {
                 (layout.total_w, layout.total_h)
             };
-            let pill = match self.prefs.edge {
+            let label_rect = match self.prefs.edge {
                 DockEdge::Bottom => {
                     let cx = (icon_rect.left + icon_rect.right) * 0.5;
                     let left = (cx - tw * 0.5).clamp(4.0, (win_w - tw - 4.0).max(4.0));
-                    let bottom = (icon_rect.top - 7.0).max(th + 2.0);
+                    let bottom = (icon_rect.top - 14.0).max(th + 2.0);
                     D2D_RECT_F { left, top: bottom - th, right: left + tw, bottom }
                 }
                 DockEdge::Top => {
                     let cx = (icon_rect.left + icon_rect.right) * 0.5;
                     let left = (cx - tw * 0.5).clamp(4.0, (win_w - tw - 4.0).max(4.0));
-                    let top = (icon_rect.bottom + 7.0).min((win_h - th - 2.0).max(2.0));
+                    let top = (icon_rect.bottom + 14.0).min((win_h - th - 2.0).max(2.0));
                     D2D_RECT_F { left, top, right: left + tw, bottom: top + th }
                 }
                 DockEdge::Left => {
                     let cy = (icon_rect.top + icon_rect.bottom) * 0.5;
                     let top = (cy - th * 0.5).clamp(4.0, (win_h - th - 4.0).max(4.0));
-                    let left = (icon_rect.right + 6.0).min((win_w - tw - 2.0).max(2.0));
+                    let left = (icon_rect.right + 11.0).min((win_w - tw - 2.0).max(2.0));
                     D2D_RECT_F { left, top, right: (left + tw).min(win_w - 2.0), bottom: top + th }
                 }
                 DockEdge::Right => {
                     let cy = (icon_rect.top + icon_rect.bottom) * 0.5;
                     let top = (cy - th * 0.5).clamp(4.0, (win_h - th - 4.0).max(4.0));
-                    let right = (icon_rect.left - 6.0).max(tw + 2.0);
+                    let right = (icon_rect.left - 11.0).max(tw + 2.0);
                     D2D_RECT_F { left: (right - tw).max(2.0), top, right, bottom: top + th }
                 }
             };
-            let bg_col = if light_panel {
-                Rgba::from_argb(0xEAFA_FCFF)
-            } else {
-                Rgba::from_argb(0xEA1A_202D)
-            };
-            let bd_col = if light_panel {
-                Rgba::from_argb(0x361C_2430)
-            } else {
-                Rgba::from_argb(0x38FF_FFFF)
-            };
-            let fg_col = if light_panel {
+            self.tooltip_bounds.set(Some(label_rect));
+            let dark_text = self.tooltip_dark_ink.unwrap_or(light_panel);
+            let fg_col = if dark_text {
                 Rgba::from_argb(0xFF1F_242D)
             } else {
                 Rgba::from_argb(0xFFF6_F7F9)
             };
-            let bg = unsafe { rt.CreateSolidColorBrush(&d2d_color(bg_col), None)? };
-            let bd = unsafe { rt.CreateSolidColorBrush(&d2d_color(bd_col), None)? };
-            let rr = D2D1_ROUNDED_RECT { rect: pill, radiusX: 7.0, radiusY: 7.0 };
-            unsafe {
-                rt.FillRoundedRectangle(&rr, &bg);
-                rt.DrawRoundedRectangle(&rr, &bd, 1.0, None);
+            // Opaque finishes have no local backdrop sample. Shade only the glyphs.
+            if self.tooltip_dark_ink.is_none() && dev.ink.borrow().background.is_none() {
+                let shadow = if light_panel { 0x70FF_FFFF } else { 0x7000_0000 };
+                for (dx, dy) in [(-1., 0.), (1., 0.), (0., -1.), (0., 1.)] {
+                    let shifted = D2D_RECT_F {
+                        left: label_rect.left + dx, right: label_rect.right + dx,
+                        top: label_rect.top + dy, bottom: label_rect.bottom + dy,
+                    };
+                    draw_text_aligned(dev, rt, &label, shifted, 12.0, FontWeight::SemiBold,
+                        Rgba::from_argb(shadow), DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                }
             }
-            let _ = draw_text_aligned(
+            draw_text_aligned(
                 dev,
                 rt,
                 &label,
-                pill,
+                label_rect,
                 12.0,
-                FontWeight::Medium,
+                FontWeight::SemiBold,
                 fg_col,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
-            );
+            )?;
         }
 
         Ok(())
@@ -1310,25 +1321,22 @@ impl DockStripState {
             1.0
         };
 
+        let glyph_ink = if matches!(hit, DockHit::Launchpad | DockHit::Search | DockHit::TaskView | DockHit::RecycleBin)
+            && matches!(self.prefs.finish, Finish::Liquid | Finish::Clear) && !self.high_contrast {
+            let sample = D2D_RECT_F {
+                left: rect.left * s + local.M31, right: rect.right * s + local.M31,
+                top: rect.top * s + local.M32, bottom: rect.bottom * s + local.M32,
+            };
+            dev.ink.borrow_mut().resolve(sample, surf_pal.ink)
+        } else {
+            surf_pal.ink
+        };
         match hit {
             DockHit::Start => vector_art::draw_windows_logo(rt, rect)?,
-            DockHit::Launchpad => {
-                let glyph_ink = if self.prefs.finish == Finish::Frost
-                    || self.surface_dark_ink == Some(true)
-                {
-                    Rgba::BLACK
-                } else {
-                    Rgba::WHITE
-                };
-                vector_art::draw_launchpad_glyph(&dev.d2d_factory, rt, rect, glyph_ink)?;
-            }
-            DockHit::Search => {
-                vector_art::draw_search_icon(&dev.d2d_factory, rt, rect, surf_pal.ink)?
-            }
-            DockHit::TaskView => vector_art::draw_task_view_icon(rt, rect, surf_pal.ink)?,
-            DockHit::RecycleBin => {
-                vector_art::draw_recycle_bin_icon(&dev.d2d_factory, rt, rect, surf_pal.ink)?
-            }
+            DockHit::Launchpad => vector_art::draw_launchpad_glyph(&dev.d2d_factory, rt, rect, glyph_ink)?,
+            DockHit::Search => vector_art::draw_search_icon(&dev.d2d_factory, rt, rect, glyph_ink)?,
+            DockHit::TaskView => vector_art::draw_task_view_icon(rt, rect, glyph_ink)?,
+            DockHit::RecycleBin => vector_art::draw_recycle_bin_icon(&dev.d2d_factory, rt, rect, glyph_ink)?,
             DockHit::Overflow => vector_art::draw_overflow_icon(
                 dev,
                 rt,
@@ -1396,7 +1404,8 @@ impl DockStripState {
                             D2D_RECT_F { left: rect.left - 5.0, top: cy - ind_len * 0.5, right: rect.left - 1.0, bottom: cy + ind_len * 0.5 }
                         }
                     };
-                    let ind_b = unsafe { rt.CreateSolidColorBrush(&d2d_color(surf_pal.ink), None)? };
+                    let ind_ink = dev.ink.borrow_mut().resolve(ind_rect, surf_pal.ink);
+                    let ind_b = unsafe { rt.CreateSolidColorBrush(&d2d_color(ind_ink), None)? };
                     unsafe {
                         rt.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT { rect: ind_rect, radiusX: 2.0, radiusY: 2.0 },

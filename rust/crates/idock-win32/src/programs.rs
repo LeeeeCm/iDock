@@ -122,8 +122,71 @@ pub fn scan_installed_programs() -> Vec<CatalogEntry> {
     for dir in dirs {
         walk_shortcuts(&dir, 0, &mut seen, &mut out);
     }
+    out.extend(packaged_programs());
     out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
     out
+}
+
+// AppsFolder is the per-user Shell catalog, including Store apps without .lnk files.
+fn packaged_programs() -> Vec<CatalogEntry> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, KF_FLAG_DEFAULT,
+        SHGetKnownFolderItem, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    };
+
+    fn name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+        unsafe {
+            let ptr = item.GetDisplayName(kind).ok()?;
+            let text = ptr.to_string().ok();
+            CoTaskMemFree(Some(ptr.0.cast()));
+            text
+        }
+    }
+
+    fn enumerate() -> windows_core::Result<Vec<CatalogEntry>> {
+        let folder: IShellItem = unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None)? };
+        let items: IEnumShellItems = unsafe { folder.BindToHandler(None, &BHID_EnumItems)? };
+        let mut programs = Vec::new();
+        let mut ids = HashSet::new();
+        loop {
+            let mut batch = [const { None }; 16];
+            let mut n = 0;
+            if unsafe { items.Next(&mut batch, Some(&mut n)) }.is_err() || n == 0 { break; }
+            for item in batch.into_iter().flatten() {
+                let Some(id) = name(&item, SIGDN_PARENTRELATIVEPARSING) else { continue };
+                if !is_valid_aumid(&id) || !ids.insert(id.to_ascii_lowercase()) { continue; }
+                let Some(label) = name(&item, SIGDN_NORMALDISPLAY).filter(|s| !s.trim().is_empty()) else { continue };
+                let path = format!(r"shell:AppsFolder\{id}");
+                programs.push(CatalogEntry {
+                    id: format!("appx-{id}"), label,
+                    icon_path: path.clone(), target_path: path,
+                    arguments: None, is_folder: false,
+                });
+            }
+        }
+        Ok(programs)
+    }
+
+    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let apps = enumerate().unwrap_or_default();
+    if initialized { unsafe { CoUninitialize(); } }
+    apps
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "checks the current Windows user's installed application"]
+fn installed_package_in_catalog() {
+    let expected = std::env::var("IDOCK_TEST_APP_ID").unwrap();
+    let target = format!(r"shell:AppsFolder\{expected}");
+    let apps = scan_installed_programs();
+    let matches: Vec<_> = apps.iter().filter(|item| item.target_path == target).collect();
+    println!("packaged app count {}", apps.iter().filter(|item| item.id.starts_with("appx-")).count());
+    assert_eq!(matches.len(), 1);
+    let app = matches[0];
+    println!("{} {}", app.label, app.target_path);
+    assert!(crate::shell_artwork::load_shell_icon(&app.icon_path, 64, 48).is_some());
 }
 
 fn walk_shortcuts(dir: &Path, depth: usize, seen: &mut HashSet<String>, out: &mut Vec<CatalogEntry>) {
@@ -295,4 +358,33 @@ fn is_hidden_or_system(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .map(|m| (m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0)
         .unwrap_or(true)
+}
+
+/// Bounded local sources only. The UI requests icons for visible results separately.
+pub fn search_catalog() -> Vec<CatalogEntry> {
+    let mut items = scan_installed_programs();
+    items.extend(scan_desktop_items());
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        for name in ["Documents", "Downloads"] {
+            let root = home.join(name);
+            if !is_fixed_drive_local_path(&root) || has_reparse_point(&root) {
+                continue;
+            }
+            items.extend(list_folder_items(&root, false).into_iter().filter(|it| {
+                it.is_folder || is_allowed_document(Path::new(&it.target_path))
+            }));
+        }
+    }
+    for (label, key) in [
+        ("显示设置", "display"), ("声音", "sound"), ("蓝牙和设备", "bluetooth"),
+        ("网络和 Internet", "network"), ("个性化", "personalization"),
+        ("已安装的应用", "appsfeatures"), ("Windows 更新", "windowsupdate"),
+        ("日期和时间", "dateandtime"), ("电源和电池", "powersleep"), ("系统信息", "about"),
+    ] {
+        items.push(CatalogEntry {
+            id: format!("settings-{key}"), label: label.into(), target_path: format!("ms-settings:{key}"),
+            arguments: None, icon_path: String::new(), is_folder: false,
+        });
+    }
+    items
 }

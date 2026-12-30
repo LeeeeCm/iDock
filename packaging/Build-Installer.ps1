@@ -1,6 +1,10 @@
 # PowerShell 7, .NET 8 SDK and WiX 5
-param([string]$Wix='wix', [string]$Bal='WixToolset.BootstrapperApplications.wixext', [string]$Runtime='8.0.34')
+param([string]$Wix='wix', [string]$Bal='WixToolset.BootstrapperApplications.wixext', [switch]$LegacyWpf, [string]$Runtime='8.0.34')
 $ErrorActionPreference='Stop'
+if (!$LegacyWpf) {
+    & "$PSScriptRoot/Build-RustInstaller.ps1" -Wix $Wix -Bal $Bal
+    return
+}
 $root=(Resolve-Path "$PSScriptRoot/..").Path
 $work=Join-Path $root ('.artifacts/installer-'+[guid]::NewGuid().ToString('N'))
 $payload=Join-Path $work 'payload'

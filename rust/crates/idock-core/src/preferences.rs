@@ -88,9 +88,19 @@ fn default_response() -> f64 {
     HOVER_RATE_DEFAULT
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IslandStyle {
+    Off,
+    #[default]
+    Notch,
+    Capsule,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct DesktopPreferences {
+    #[serde(default)]
+    pub island: IslandStyle,
     #[serde(default = "default_version")]
     pub version: i32,
     #[serde(default)]
@@ -163,6 +173,7 @@ impl Default for DesktopPreferences {
             auto_hide_dock: false,
             hide_menu_on_maximize: false,
             allow_in_fullscreen: false,
+            island: IslandStyle::default(),
             window_previews: true,
             app_switcher: false,
             window_overview: false,
@@ -380,6 +391,19 @@ impl PreferencesStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn island_legacy_and_roundtrip() {
+        let mut v = serde_json::to_value(super::DesktopPreferences::default()).unwrap();
+        v.as_object_mut().unwrap().remove("Island");
+        let mut prefs: super::DesktopPreferences = serde_json::from_value(v).unwrap();
+        assert_eq!(prefs.island, super::IslandStyle::Notch);
+        for style in [super::IslandStyle::Capsule, super::IslandStyle::Off] {
+            prefs.island = style;
+            let copy: super::DesktopPreferences = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+            assert_eq!(copy.island, style);
+        }
+    }
+
     use super::*;
 
     #[test]

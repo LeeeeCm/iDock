@@ -28,7 +28,11 @@ fn main() {
         let rc_file = out_dir.join("idock_icon.rc");
         let res_file = out_dir.join("idock_icon.res");
         let escaped = icon_path.to_string_lossy().replace('\\', "\\\\");
-        if std::fs::write(&rc_file, format!("1 ICON \"{escaped}\"\n")).is_ok()
+        let license = manifest_dir.join("../idock-ui/fonts/inter/OFL.txt");
+        println!("cargo:rerun-if-changed={}", license.display());
+        let license = license.to_string_lossy().replace('\\', "\\\\");
+        let resources = format!("1 ICON \"{escaped}\"\nINTER_OFL RCDATA \"{license}\"\n");
+        if std::fs::write(&rc_file, resources).is_ok()
             && let Some(rc_exe) = find_rc_exe()
             && Command::new(rc_exe)
                 .args(["/nologo", "/fo"])

@@ -2,6 +2,7 @@ pub mod context_menu;
 pub mod device;
 pub mod dock_window;
 pub mod flight;
+mod fonts;
 pub mod gallery;
 pub mod glass_renderer;
 pub mod ime;

@@ -29,6 +29,13 @@ use crate::ime::SearchInputState;
 use crate::motion_fx::{ContentSlideAnim, paint_content_slide};
 use crate::vector_art;
 use crate::widgets;
+mod search;
+
+pub(crate) fn matches_name(label: &str, lowercase_query: &str) -> bool {
+    let name = label.to_lowercase();
+    name.contains(lowercase_query) || (name.contains(char::is_whitespace)
+        && name.split_whitespace().collect::<String>().contains(lowercase_query))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -53,6 +60,7 @@ pub enum SettingsHit {
     SliderResponse,
     Toggle(&'static str),
     MenuHide(MenuHiding),
+    Island(idock_core::preferences::IslandStyle),
     CheckUpdates,
     RestoreDefaults,
     OpenTray,
@@ -298,6 +306,15 @@ impl SettingsPanelState {
                 draw_text_aligned(dev, rt, hint, D2D_RECT_F { left: x0 + 4.0, top: y + 4.0, right: x1 - 4.0, bottom: y + 36.0 }, 12.0, FontWeight::Normal, hcol, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             }
             SettingsSection::Windows => {
+                use idock_core::preferences::IslandStyle;
+                draw_text_aligned(dev, rt, "灵动岛", D2D_RECT_F { left:x0+4.0, top:y, right:x0+74.0, bottom:y+30.0 }, 13.0, FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                let w = (content_w - 80.0) / 3.0;
+                for (i,(style,label)) in [(IslandStyle::Off,"关闭"), (IslandStyle::Notch,"刘海"), (IslandStyle::Capsule,"胶囊")].into_iter().enumerate() {
+                    let left = x0 + 80.0 + i as f32 * w;
+                    let rect = D2D_RECT_F {left, top:y, right:left+w-4.0, bottom:y+30.0};
+                    self.push_button(dev, rt, SettingsHit::Island(style), rect, label, 13.0, FontWeight::Medium, FontFace::Ui, &pal, (prefs.island == style).then_some(pal.selection))?;
+                }
+                y += 38.0;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y, "悬停预览窗口", prefs.window_previews, true, "window_previews", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "Alt + Tab  应用切换", prefs.app_switcher, true, "app_switcher", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "Win + Tab  窗口总览", prefs.window_overview, true, "window_overview", &pal)?;
@@ -338,7 +355,7 @@ impl SettingsPanelState {
                 y = self.draw_slider_row(dev, rt, x0, x1, y, "图标间距", &format!("{}", prefs.spacing.round() as i32), ((prefs.spacing - 6.0) / 18.0) as f32, SettingsHit::SliderSpacing, &pal)?;
                 y = self.draw_slider_row(dev, rt, x0, x1, y, "放大幅度", &format!("{}%", prefs.zoom.round() as i32), ((prefs.zoom - 10.0) / 90.0) as f32, SettingsHit::SliderZoom, &pal)?;
                 y = self.draw_slider_row(dev, rt, x0, x1, y, "响应速度", &format!("{}", prefs.response.round() as i32), ((prefs.response - 38.0) / 62.0) as f32, SettingsHit::SliderResponse, &pal)?;
-                y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "Windows 搜索", prefs.search, true, "search", &pal)?;
+                y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "iDock 搜索", prefs.search, true, "search", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y, "任务视图", prefs.task_view, true, "task_view", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y, "回收站", prefs.recycle_bin, true, "recycle_bin", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "低内存模式（软件合成）", prefs.low_memory, true, "low_memory", &pal)?;
@@ -531,6 +548,7 @@ pub enum BarHit {
     TrayItem(usize),
     OpenWindowsOverflow,
     CatalogItem(usize),
+    SearchTab(usize),
     QuickFiles,
     QuickWinSettings,
     QuickDesktop,
@@ -560,6 +578,8 @@ pub struct BarPanelState {
     pub catalog_icons: HashMap<String, Option<IconBitmap>>,
     pub catalog_loading: bool,
     pub start_scroll: usize,
+    pub search_tab: usize,
+    pub search_selected: usize,
     pub search: SearchInputState,
     pub search_rect: D2D_RECT_F,
     pub pending_power: Option<SessionAction>,
@@ -592,6 +612,8 @@ impl Default for BarPanelState {
             catalog_icons: HashMap::new(),
             catalog_loading: false,
             start_scroll: 0,
+            search_tab: 0,
+            search_selected: 0,
             search: SearchInputState::new("搜索应用"),
             search_rect: D2D_RECT_F::default(),
             pending_power: None,
@@ -667,6 +689,7 @@ impl BarPanelState {
             },
         )?;
 
+        if self.page == BarPage::Search { return self.render_search(dev, rt, &pal); }
         let x0 = sheet.left + 13.0;
         let x1 = sheet.right - 13.0;
         let mut y = sheet.top + 12.0;
@@ -1072,7 +1095,7 @@ impl BarPanelState {
                 let search_r = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 36.0 };
                 self.search_rect = search_r;
                 self.hits.push((BarHit::SearchBox, search_r));
-                widgets::draw_search_input(dev, rt, search_r, &self.search, &pal, true)?;
+                widgets::draw_search_input(dev, rt, search_r, &self.search, &pal, self.search.caret_visible)?;
                 if !self.search.text.is_empty() {
                     let clr = D2D_RECT_F {
                         left: search_r.right - 30.0,
@@ -1089,7 +1112,7 @@ impl BarPanelState {
                 let filtered: Vec<(usize, &CatalogEntry)> = items
                     .iter()
                     .enumerate()
-                    .filter(|(_, it)| query.is_empty() || it.label.to_lowercase().contains(&query))
+                    .filter(|(_, it)| query.is_empty() || matches_name(&it.label, &query))
                     .collect();
 
                 let strip_top = if is_start { sheet.bottom - 58.0 } else { sheet.bottom - 12.0 };
@@ -1450,6 +1473,12 @@ pub enum PickerHit {
     Refresh,
 }
 
+pub fn picker_bounds(width: f32, height: f32) -> D2D_RECT_F {
+    let pw = (width - 48.).clamp(360., 900.);
+    let ph = (height - 48.).clamp(320., 640.);
+    D2D_RECT_F { left: (width-pw)*0.5, top: (height-ph)*0.5, right:(width+pw)*0.5, bottom:(height+ph)*0.5 }
+}
+
 pub struct DesktopPickerState {
     pub desktop_tab: bool,
     pub page: usize,
@@ -1496,7 +1525,7 @@ impl DesktopPickerState {
             .enumerate()
             .filter(|(_, (e, _))| {
                 q.is_empty()
-                    || e.label.to_lowercase().contains(&q)
+                    || matches_name(&e.label, &q)
                     || std::path::Path::new(&e.target_path)
                         .file_stem()
                         .and_then(|s| s.to_str())
@@ -1531,14 +1560,7 @@ impl DesktopPickerState {
             rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: 0.0, right: width, bottom: height }, &bg_b);
         }
 
-        let pw = 900.0f32.min(width - 48.0).max(360.0);
-        let ph = 640.0f32.min(height - 48.0).max(320.0);
-        let sheet = D2D_RECT_F {
-            left: (width - pw) * 0.5,
-            top: (height - ph) * 0.5,
-            right: (width + pw) * 0.5,
-            bottom: (height + ph) * 0.5,
-        };
+        let sheet = picker_bounds(width,height);
         // Record the central sheet FIRST so clicks inside blank areas/gaps NEVER close the picker!
         self.hits.push((PickerHit::Sheet, sheet));
         let pal = if let Some(dark) = dark_ink {
@@ -1587,7 +1609,7 @@ impl DesktopPickerState {
         };
         self.search_rect = sr;
         self.hits.push((PickerHit::SearchBox, sr));
-        widgets::draw_search_input(dev, rt, sr, &self.search, &pal, true)?;
+        widgets::draw_search_input(dev, rt, sr, &self.search, &pal, self.search.caret_visible)?;
         if !self.search.text.is_empty() {
             let clr = D2D_RECT_F {
                 left: sr.right - 30.0,
@@ -1830,7 +1852,7 @@ pub fn draw_text_aligned(
     Ok(())
 }
 
-fn days_in_gregorian_month(year: i32, month: u32) -> u32 {
+pub(crate) fn days_in_gregorian_month(year: i32, month: u32) -> u32 {
     match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,

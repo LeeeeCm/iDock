@@ -177,6 +177,42 @@ pub fn draw_slider(
 }
 
 /// Draws `SearchInput` matching `DockArt.xaml` (CornerRadius 11, Cutout film + Hover wash, MDL2 search icon, CJK IME composition).
+struct SearchLayout {
+    layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
+    caret: f32,
+    scroll: f32,
+}
+
+fn search_layout(dev: &GraphicsDevice, rect: D2D_RECT_F, state: &SearchInputState) -> Result<SearchLayout> {
+    let fmt = dev.text_format(FontFace::Ui, 14., FontWeight::Normal, false,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+    let layout = dev.create_text_layout(&state.display_text(), &fmt, 100_000., rect.bottom - rect.top)?;
+    let pos = state.text.chars().take(state.caret).map(char::len_utf16).sum::<usize>()
+        + state.composition.encode_utf16().count();
+    let mut caret = 0.;
+    if pos > 0 {
+        unsafe { layout.HitTestTextPosition(pos as u32, false, &mut caret, &mut 0., &mut Default::default())?; }
+    }
+    let scroll = (caret - (rect.right - rect.left - 71.)).max(0.);
+    Ok(SearchLayout { layout, caret, scroll })
+}
+
+pub fn search_click(dev: &GraphicsDevice, rect: D2D_RECT_F, state: &mut SearchInputState, x: f32) {
+    if state.composing { return; }
+    let Ok(info) = search_layout(dev, rect, state) else { return };
+    let mut trailing = windows_core::BOOL::default();
+    let mut hit = Default::default();
+    let px = (x - rect.left - 36. + info.scroll).max(0.);
+    if unsafe { info.layout.HitTestPoint(px, (rect.bottom-rect.top)*0.5, &mut trailing, &mut Default::default(), &mut hit) }.is_ok() {
+        let units = hit.textPosition + if trailing.as_bool() { hit.length } else { 0 };
+        state.caret = char::decode_utf16(state.text.encode_utf16().take(units as usize)).count();
+    }
+}
+
+pub fn search_caret_x(dev: &GraphicsDevice, rect: D2D_RECT_F, state: &SearchInputState) -> f32 {
+    rect.left + 36. + search_layout(dev,rect,state).map_or(0., |info| info.caret - info.scroll)
+}
+
 pub fn draw_search_input(
     dev: &GraphicsDevice,
     rt: &ID2D1RenderTarget,
@@ -234,6 +270,7 @@ pub fn draw_search_input(
             right: rect.right - 32.0,
             bottom: rect.bottom,
         };
+        let mut caret_x = text_rect.left;
         if state.show_placeholder() {
             let mut hint_col = palette.ink;
             hint_col.a = ((hint_col.a as f32) * 0.76).round() as u8;
@@ -250,43 +287,21 @@ pub fn draw_search_input(
             rt.DrawText(
                 &w,
                 &fmt,
-                &text_rect,
+                &D2D_RECT_F { left: text_rect.left + 3., ..text_rect },
                 &hint_b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         } else {
-            let display = state.display_text();
-            let fmt = dev.text_format(
-                FontFace::Ui,
-                14.0,
-                FontWeight::Normal,
-                false,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
-                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-            )?;
-            let w: Vec<u16> = display.encode_utf16().collect();
-            rt.DrawText(
-                &w,
-                &fmt,
-                &text_rect,
-                &ink_b,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-            if state.focused && show_caret {
-                let prefix: String = state.text.chars().take(state.caret).collect();
-                let before_caret = format!("{prefix}{}", state.composition);
-                let (cw, _) = dev.measure_text(&before_caret, &fmt, 2000.0, rect.bottom - rect.top);
-                let cx = (text_rect.left + cw).min(text_rect.right - 1.0);
-                rt.DrawLine(
-                    pt(cx, rect.top + 9.0),
-                    pt(cx, rect.bottom - 9.0),
-                    &ink_b,
-                    1.2,
-                    None,
-                );
-            }
+            let info = search_layout(dev,rect,state)?;
+            caret_x += info.caret - info.scroll;
+            rt.PushAxisAlignedClip(&text_rect, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED);
+            rt.DrawTextLayout(pt(text_rect.left-info.scroll,rect.top), &info.layout, &ink_b, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            rt.PopAxisAlignedClip();
+        }
+        if state.focused && show_caret {
+            let cx = caret_x.round() + 0.5;
+            rt.DrawLine(pt(cx, rect.top + 8.), pt(cx, rect.bottom - 8.), &ink_b, 1.5, None);
         }
     }
     Ok(())

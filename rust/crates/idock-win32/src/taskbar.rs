@@ -248,6 +248,42 @@ struct SavedOpacity {
     flags: u32,
 }
 
+impl SavedOpacity {
+    fn from_layered(bar: Tray, key: u32, opacity: u8, flags: u32) -> Self {
+        // A previous interrupted takeover can leave exactly the mask installed by
+        // maintain(). Replaying that snapshot makes a shown taskbar click-through.
+        if key == 0 && opacity == 0 && flags == LWA_ALPHA.0 {
+            return Self { bar, layered: false, key: 0, opacity: 255, flags: 0 };
+        }
+        Self { bar, layered: true, key, opacity, flags }
+    }
+}
+
+#[cfg(test)]
+mod opacity_tests {
+    use super::*;
+
+    #[test]
+    fn never_restore_a_stale_idock_hide_layer() {
+        for primary in [true, false] {
+            let bar = Tray { handle: 1, process: 2, primary };
+            let saved = SavedOpacity::from_layered(bar, 0, 0, LWA_ALPHA.0);
+            assert!(!saved.layered);
+            assert_eq!(saved.opacity, 255);
+        }
+    }
+
+    #[test]
+    fn preserve_existing_translucency_and_color_keys() {
+        let bar = Tray { handle: 1, process: 2, primary: true };
+        for (key, opacity, flags) in [(0, 172, LWA_ALPHA.0), (0x112233, 0, 1), (0, 224, 3)] {
+            let saved = SavedOpacity::from_layered(bar, key, opacity, flags);
+            assert!(saved.layered);
+            assert_eq!((saved.key, saved.opacity, saved.flags), (key, opacity, flags));
+        }
+    }
+}
+
 /// Zero-alpha anti-flash layer matching `TaskbarOpacity.cs`.
 pub struct TaskbarOpacity {
     windows: ExplorerTrays,
@@ -289,13 +325,7 @@ impl TaskbarOpacity {
                     )
                     .is_ok()
                     {
-                        saved.push(SavedOpacity {
-                            bar,
-                            layered: true,
-                            key: key.0,
-                            opacity,
-                            flags: flags.0,
-                        });
+                        saved.push(SavedOpacity::from_layered(bar, key.0, opacity, flags.0));
                     }
                 }
             }
@@ -384,10 +414,17 @@ impl TaskbarOpacity {
                         LAYERED_WINDOW_ATTRIBUTES_FLAGS(state.flags),
                     );
                 } else {
+                    // Reset alpha first. Explorer can retain the previous alpha when it
+                    // recreates its layered surface during the auto-hide transition.
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
                     Self::remove_layer(hwnd);
-                    if Self::is_transparent(bar) {
-                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                    }
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+                        SWP_NOSIZE, SWP_NOZORDER,
+                    };
+                    let flags = SWP_ASYNCWINDOWPOS | SWP_FRAMECHANGED | SWP_NOACTIVATE
+                        | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+                    displays::set_window_pos(bar.handle, 0, 0, 0, 0, 0, flags.0);
                 }
             }
         }

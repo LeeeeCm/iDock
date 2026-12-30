@@ -2,7 +2,7 @@
 
 ## 本地构建
 
-在 Windows x64 准备 .NET 8 SDK、PowerShell 7。以下命令在仓库根目录执行。无需私钥即可构建离线安装包。
+在 Windows x64 准备 Rust stable MSVC、Visual Studio C++ 构建工具、.NET 8 SDK、PowerShell 7。以下命令在仓库根目录执行。无需私钥即可构建离线安装包。
 
 ```powershell
 pwsh -File packaging/Test-Build.ps1
@@ -11,11 +11,11 @@ dotnet tool install wix --version 5.0.2 --tool-path .artifacts/wix --allow-roll-
 pwsh -File packaging/Build-Installer.ps1 -Wix ./.artifacts/wix/wix.exe
 ```
 
-输出在 `dist/`。构建脚本会先打包内置运行时的 MSI，再封装为单个 EXE。若需本地免安装包，可单独运行 `packaging/Build.ps1`。发布页仅保留 EXE。
+输出在 `dist/`。构建脚本会先打包含 Rust 主程序和 Inter 许可的 MSI，再封装为单个 EXE。若需本地免安装包，可单独运行 `packaging/Build-Rust.ps1`。发布页仅保留 EXE。
 
 ## 发布前
 
-1. 核对 `src/iDock.csproj` 的 Version 和 InformationalVersion，以及控件项目的 Version。使用三段数字版本号，标签不加前缀。
+1. 核对 `rust/Cargo.toml`、Rust 更新模块的版本、`src/iDock.csproj` 的 Version 和 InformationalVersion，以及控件项目的 Version。使用三段数字版本号，标签不加前缀。
 2. 更新 `packaging/RELEASE.md`、README 下载链接和测试记录。模板中保留 `{VERSION}` 和 `{SHA256}`。
 3. 推送到 main，确认 Build 成功。从 Actions 选择 Release，分支为 main，输入版本。只有明确需要重发当前版本时才勾选 replace。同版本不会向既有客户端提示升级。
 

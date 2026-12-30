@@ -1,4 +1,4 @@
-use idock_core::preferences::{DesktopPreferences, Finish};
+use idock_core::preferences::DesktopPreferences;
 use idock_glass::contrast::{LOCAL_DARK_INK, LOCAL_LIGHT_INK, sample_local_dark};
 use idock_glass::palette::ThemePalette;
 use std::collections::HashMap;
@@ -10,7 +10,6 @@ use windows::Win32::Graphics::Direct2D::{
 use windows_core::Result;
 
 use crate::device::{FontFace, FontWeight, GraphicsDevice, d2d_color, pt};
-use crate::glass_renderer::{GlassDrawParams, draw_glass_panel};
 use crate::vector_art;
 use crate::widgets;
 
@@ -32,6 +31,17 @@ pub enum MenuBarHit {
     Search,
     ControlCenter,
     Clock,
+}
+
+fn split_distances(items: &[(MenuBarHit, D2D_RECT_F, String)], width: f32, progress: f32) -> (f32, f32) {
+    if progress <= 0. { return (0., 0.); }
+    let mut left = 0f32;
+    let mut right = 0f32;
+    for (_, r, _) in items {
+        if r.left + r.right < width { left = left.max(r.right); }
+        else { right = right.max(width - r.left); }
+    }
+    (left * progress, right * progress)
 }
 
 #[derive(Debug, Clone)]
@@ -82,7 +92,7 @@ impl MenuBarState {
         if let Some(dark) = self.dark_ink {
             return ThemePalette::glass_ink(dark, true);
         }
-        if self.prefs.is_light_panel(self.system_light) {
+        if self.system_light && !self.high_contrast {
             ThemePalette::LIGHT
         } else {
             ThemePalette::DARK
@@ -221,6 +231,30 @@ impl MenuBarState {
         }
 
         push_icon(&mut items, &mut rx, MenuBarHit::Tray, 34.0, "");
+        if self.prefs.island != idock_core::preferences::IslandStyle::Off {
+            // Reserve the widest compact activity, keeping the tray reachable on small displays.
+            let half = width * 0.5;
+            let gap = crate::runtime::island::compact_width(width) * 0.5 + 6.0;
+            if rx < half + gap {
+                for optional in [MenuBarHit::Battery, MenuBarHit::Network, MenuBarHit::Volume, MenuBarHit::Search, MenuBarHit::Clock] {
+                    if rx >= half + gap { break; }
+                    if let Some(i) = items.iter().position(|t| t.0 == optional) {
+                        let (_, r, _) = items.remove(i);
+                        let dx = r.right - r.left;
+                        for (_, rect, _) in &mut items[i..] {
+                            rect.left += dx;
+                            rect.right += dx;
+                        }
+                        rx += dx;
+                    }
+                }
+            }
+            items.retain(|(hit,rect,_)| match hit {
+                MenuBarHit::CurrentApp | MenuBarHit::AppHeading(_) | MenuBarHit::Files |
+                MenuBarHit::View | MenuBarHit::Windows | MenuBarHit::Desktop => rect.right <= half-gap,
+                _ => true,
+            });
+        }
         items
     }
 
@@ -234,7 +268,7 @@ impl MenuBarState {
         pixel_w: usize,
         pixel_h: usize,
     ) {
-        if self.prefs.finish != Finish::Liquid || self.high_contrast {
+        if self.high_contrast {
             self.local_dark.clear();
             return;
         }
@@ -265,40 +299,24 @@ impl MenuBarState {
         dev: &GraphicsDevice,
         rt: &ID2D1RenderTarget,
         width: f32,
-        live_bmp: Option<&ID2D1Bitmap>,
+        _live_bmp: Option<&ID2D1Bitmap>,
     ) -> Result<()> {
-        let base_pal = self.palette();
-        let light_panel = self.prefs.is_light_panel(self.system_light);
-        let bounds = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: width,
-            bottom: MENU_BAR_HEIGHT_DIP,
-        };
-        draw_glass_panel(
-            &dev.d2d_factory,
-            rt,
-            &GlassDrawParams {
-                bounds,
-                corner_radius: 0.0,
-                shadow_radius: 0.0,
-                finish: self.prefs.finish,
-                dense: false,
-                panel: false,
-                flat: true,
-                light_panel,
-                high_contrast: self.high_contrast,
-                live_bitmap: live_bmp,
-                rim: None,
-                glint: None,
-            },
-        )?;
+        self.render_split(dev, rt, width, 0.0)
+    }
 
-        for (hit, rect, label) in self.layout_hits(dev, width) {
+    pub fn render_split(&self, dev: &GraphicsDevice, rt: &ID2D1RenderTarget, width: f32, progress: f32) -> Result<()> {
+        // Translate each group as a unit, using its real extent rather than half the screen.
+        let items = self.layout_hits(dev, width);
+        let (left, right) = split_distances(&items, width, progress);
+        // The menu is always transparent. Its samples are for text contrast only.
+        let base_pal = self.palette();
+        for (hit, mut rect, label) in items {
+            let dx = if rect.left + rect.right < width { -left } else { right };
+            rect.left += dx;
+            rect.right += dx;
+            if rect.right <= 0. || rect.left >= width { continue; }
             let mut pal = base_pal;
-            if self.prefs.finish == Finish::Liquid
-                && !self.high_contrast
-                && let Some(&dark) = self.local_dark.get(&hit)
+            if !self.high_contrast && let Some(&dark) = self.local_dark.get(&hit)
             {
                 pal = ThemePalette::glass_ink(dark, true);
                 pal.ink = if dark { LOCAL_DARK_INK } else { LOCAL_LIGHT_INK };

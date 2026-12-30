@@ -25,7 +25,9 @@ pub const SWITCH_START: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputHookEvent {
+    PointerDown(i32, i32),
     ToggleStart,
+    ToggleSearch,
     SwitchNext,
     SwitchPrev,
     SwitchLeft,
@@ -38,6 +40,7 @@ pub enum InputHookEvent {
 }
 
 struct SharedHookState {
+    watch_panels: std::sync::atomic::AtomicBool,
     bindings: AtomicU8,
     pass_through: Mutex<Vec<PixelRect>>,
     tx: mpsc::Sender<InputHookEvent>,
@@ -73,6 +76,7 @@ impl InputHookService {
     pub fn start_with_notify(notify: Option<(isize, u32)>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(SharedHookState {
+            watch_panels: Default::default(),
             bindings: AtomicU8::new(0),
             pass_through: Mutex::new(Vec::new()),
             tx,
@@ -99,6 +103,10 @@ impl InputHookService {
 
     pub fn set_pass_through(&self, rects: Vec<PixelRect>) {
         *self.shared.pass_through.lock().unwrap() = rects;
+    }
+
+    pub fn watch_panels(&self, active: bool) {
+        self.shared.watch_panels.store(active, Ordering::Relaxed);
     }
 
     pub fn try_recv(&self) -> Option<InputHookEvent> {
@@ -157,7 +165,11 @@ fn run_hook_thread(shared: Arc<SharedHookState>, tid_out: Arc<AtomicU32>) {
         SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard_proc), hmod.map(Into::into), 0)
             .unwrap_or_default()
     };
-    if !hook.is_invalid() {
+    let pointer = unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL;
+        SetWindowsHookExW(WH_MOUSE_LL, Some(panel_pointer), hmod.map(Into::into), 0).unwrap_or_default()
+    };
+    if !hook.is_invalid() || !pointer.is_invalid() {
         let mut msg = MSG::default();
         while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
             unsafe {
@@ -166,10 +178,28 @@ fn run_hook_thread(shared: Arc<SharedHookState>, tid_out: Arc<AtomicU32>) {
             }
         }
         unsafe {
-            let _ = UnhookWindowsHookEx(hook);
+            if !hook.is_invalid() { let _ = UnhookWindowsHookEx(hook); }
+            if !pointer.is_invalid() { let _ = UnhookWindowsHookEx(pointer); }
         }
     }
     MACHINE.with(|m| *m.borrow_mut() = None);
+}
+
+// Only forward button presses while a panel is open. Never consume the target's click.
+unsafe extern "system" fn panel_pointer(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN};
+    if code >= 0 && matches!(wp.0 as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
+        MACHINE.with(|cell| {
+            if let Ok(machine) = cell.try_borrow()
+                && let Some(m) = machine.as_ref()
+                && m.shared.watch_panels.load(Ordering::Relaxed)
+            {
+                let pt = unsafe { (*(lp.0 as *const MSLLHOOKSTRUCT)).pt };
+                m.shared.emit(InputHookEvent::PointerDown(pt.x, pt.y));
+            }
+        });
+    }
+    unsafe { CallNextHookEx(None, code, wp, lp) }
 }
 
 fn cursor_in_passthrough(shared: &SharedHookState) -> bool {
@@ -258,6 +288,19 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
             return;
         } else if is_down && m.win_down.is_some() {
             m.win_dirty = true;
+        }
+
+        if is_down && vk == 0x53 && win_held && !alt_down && !ctrl_down && !shift_down
+            && (bindings & SWITCH_START) != 0 && !cursor_in_passthrough(&m.shared)
+        {
+            if !m.captured[vk as usize] {
+                m.win_dirty = true;
+                let _ = shell_commands::mask_modifier();
+                m.captured[vk as usize] = true;
+                m.shared.emit(InputHookEvent::ToggleSearch);
+            }
+            swallow = true;
+            return;
         }
 
         // Win + Tab -> macOS Mission Control Overview (swallows Windows Task View cleanly!)

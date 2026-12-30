@@ -376,22 +376,30 @@ impl LiveLens {
             pixels.len() == expected && blurred.len() >= expected,
             "mismatched lens storage"
         );
-        let radius = self.area.blur.clamp(1, 46) as usize;
-        Self::blur_pass(frame, pixels, self.w, self.h, radius, self.origin, self.stride);
-        Self::blur_pass(pixels, blurred, self.h, self.w, radius, 0, self.h);
-        Self::blur_pass(blurred, pixels, self.w, self.h, radius, 0, self.w);
-        Self::blur_pass(pixels, blurred, self.h, self.w, radius, 0, self.h);
-
-        if !self.profile.is_empty() && self.area.strength > 0.0 {
-            self.refract(frame, blurred, pixels);
-        } else if !self.area.side {
-            for (dst, &src) in pixels.iter_mut().zip(blurred.iter()) {
-                *dst = src | ALPHA_MASK;
+        if self.area.material == Finish::Clear && !self.area.side {
+            // Contrast-only surfaces never upload this buffer or draw a backdrop.
+            for (y, row) in pixels.chunks_exact_mut(self.w).enumerate() {
+                let start = self.origin + y * self.stride;
+                row.copy_from_slice(&frame[start..start + self.w]);
             }
         } else {
-            for x in 0..self.w {
-                for y in 0..self.h {
-                    pixels[(self.w - 1 - x) * self.h + y] = blurred[y * self.w + x] | ALPHA_MASK;
+            let radius = self.area.blur.clamp(1, 46) as usize;
+            Self::blur_pass(frame, pixels, self.w, self.h, radius, self.origin, self.stride);
+            Self::blur_pass(pixels, blurred, self.h, self.w, radius, 0, self.h);
+            Self::blur_pass(blurred, pixels, self.w, self.h, radius, 0, self.w);
+            Self::blur_pass(pixels, blurred, self.h, self.w, radius, 0, self.h);
+
+            if !self.profile.is_empty() && self.area.strength > 0.0 {
+                self.refract(frame, blurred, pixels);
+            } else if !self.area.side {
+                for (dst, &src) in pixels.iter_mut().zip(blurred.iter()) {
+                    *dst = src | ALPHA_MASK;
+                }
+            } else {
+                for x in 0..self.w {
+                    for y in 0..self.h {
+                        pixels[(self.w - 1 - x) * self.h + y] = blurred[y * self.w + x] | ALPHA_MASK;
+                    }
                 }
             }
         }

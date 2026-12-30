@@ -14,6 +14,9 @@ pub struct SearchInputState {
     pub composition: String,
     pub composing: bool,
     pub focused: bool,
+    pub caret_visible: bool,
+    next_blink: i64,
+    blink_ms: i64,
     pub placeholder: String,
 }
 
@@ -23,6 +26,23 @@ impl SearchInputState {
             placeholder: placeholder.into(),
             ..Default::default()
         }
+    }
+
+    pub fn focus_caret(&mut self, now: i64) {
+        self.focused = true;
+        self.caret_visible = true;
+        let interval = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCaretBlinkTime() };
+        self.blink_ms = if interval == 0 { 530 } else { i64::from(interval) };
+        self.next_blink = now + self.blink_ms;
+    }
+
+    pub fn blink(&mut self, now: i64) -> bool {
+        if !self.focused || self.blink_ms == i64::from(u32::MAX) || now < self.next_blink {
+            return false;
+        }
+        self.caret_visible = !self.caret_visible;
+        self.next_blink = now + self.blink_ms;
+        true
     }
 
     pub fn display_text(&self) -> String {
@@ -215,4 +235,20 @@ fn read_ime_string(
         return None;
     }
     Some(String::from_utf16_lossy(&buf[..(read as usize) / 2]))
+}
+
+#[test]
+fn search_caret_restarts_and_stops_when_unfocused() {
+    let mut input = SearchInputState::new("搜索");
+    input.focus_caret(10);
+    input.blink_ms = 500;
+    input.next_blink = 510;
+    assert!(input.show_placeholder() && input.caret_visible);
+    assert!(!input.blink(509));
+    assert!(input.blink(510) && !input.caret_visible);
+    input.insert_str("文件");
+    input.focus_caret(590);
+    assert!(input.caret_visible);
+    input.focused = false;
+    assert!(!input.blink(10000));
 }

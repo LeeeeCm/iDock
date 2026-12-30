@@ -31,6 +31,7 @@ use idock_win32::taskbar::wide;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFace {
+    Timer,
     Ui,
     Symbol,
     Badge,
@@ -38,6 +39,7 @@ pub enum FontFace {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontWeight {
+    Light,
     Normal,
     Medium,
     SemiBold,
@@ -63,6 +65,7 @@ pub struct GraphicsDevice {
     pub hardware: bool,
     pub d2d_factory: ID2D1Factory1,
     pub dwrite: IDWriteFactory,
+    fonts: Option<crate::fonts::EmbeddedFonts>,
     pub d3d: Option<ID3D11Device>,
     pub dxgi_factory: Option<IDXGIFactory2>,
     pub d2d_device: Option<ID2D1Device>,
@@ -86,6 +89,8 @@ impl GraphicsDevice {
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, Some(&options))? };
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
 
+        // Older DirectWrite versions can still run with the system UI family.
+        let fonts = crate::fonts::EmbeddedFonts::load(&dwrite).ok();
         let make_software_rt = || -> Result<ID2D1DCRenderTarget> {
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -110,6 +115,7 @@ impl GraphicsDevice {
                 software_dc_rt: Some(make_software_rt()?),
                 d2d_factory,
                 dwrite,
+                fonts,
                 d3d: None,
                 dxgi_factory: None,
                 d2d_device: None,
@@ -125,6 +131,7 @@ impl GraphicsDevice {
                 hardware: true,
                 d2d_factory,
                 dwrite,
+                fonts,
                 d3d: Some(d3d),
                 dxgi_factory: Some(dxgi_factory),
                 d2d_device: Some(d2d_device),
@@ -138,6 +145,7 @@ impl GraphicsDevice {
                 software_dc_rt: Some(make_software_rt()?),
                 d2d_factory,
                 dwrite,
+                fonts,
                 d3d: None,
                 dxgi_factory: None,
                 d2d_device: None,
@@ -195,12 +203,14 @@ impl GraphicsDevice {
         if let Some(existing) = self.formats.borrow().get(&key) {
             return Ok(existing.clone());
         }
-        let family_name = match face {
-            FontFace::Ui => "Segoe UI Variable Text",
-            FontFace::Symbol => "Segoe MDL2 Assets",
-            FontFace::Badge => "Segoe UI",
+        let (family_name, collection) = match (face, self.fonts.as_ref()) {
+            (FontFace::Symbol, _) => ("Segoe MDL2 Assets", None),
+            (_, Some(fonts)) => (crate::fonts::FAMILY, Some(&fonts.collection)),
+            (FontFace::Timer, None) => ("Segoe UI Variable Display", None),
+            _ => ("Segoe UI Variable Text", None),
         };
         let dw_weight: DWRITE_FONT_WEIGHT = match weight {
+            FontWeight::Light => windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_LIGHT,
             FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
             FontWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
             FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -211,13 +221,16 @@ impl GraphicsDevice {
         let fmt = unsafe {
             let f = self.dwrite.CreateTextFormat(
                 PCWSTR(family_w.as_ptr()),
-                None,
+                collection,
                 dw_weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
                 PCWSTR(locale_w.as_ptr()),
             )?;
+            if collection.is_some() {
+                crate::fonts::optical_size(&f);
+            }
             f.SetTextAlignment(h_align)?;
             f.SetParagraphAlignment(v_align)?;
             f.SetWordWrapping(if wrap {

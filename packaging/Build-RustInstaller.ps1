@@ -14,19 +14,20 @@ if ($cargoToml -match 'version\s*=\s*"(\d+\.\d+\.\d+)"') {
 }
 
 $msi = Join-Path $work 'iDock.msi'
-$setup = Join-Path $root "dist/iDock-$version-Rust-Setup-x64.exe"
+$setup = Join-Path $root "dist/iDock-$version-Setup-x64.exe"
 New-Item -ItemType Directory -Path "$root/dist" -Force | Out-Null
 New-Item -ItemType Directory -Path $payload -Force | Out-Null
 
 Push-Location $rustDir
 try {
-    cargo build --release -p idock-app
+    cargo build --locked --release -j 2 -p idock-app
     if ($LASTEXITCODE) { throw 'Cargo release build failed' }
 } finally {
     Pop-Location
 }
 
 Copy-Item "$rustDir/target/release/iDock.exe" "$payload/iDock.exe" -Force
+Copy-Item "$rustDir/crates/idock-ui/fonts/inter/OFL.txt" "$payload/Inter-OFL.txt"
 Copy-Item "$root/LICENSE" "$payload/iDock-LICENSE.txt" -Force
 
 # Each per-user component uses a stable HKCU key matching packaging/Build-Installer.ps1

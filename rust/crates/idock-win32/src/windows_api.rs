@@ -211,7 +211,12 @@ pub fn inspect_front(hwnd: isize) -> Foreground {
                 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
                 let mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
                 let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-                GetMonitorInfoW(mon, &mut info).as_bool() && bounds.covers(displays::rect_to_pixel(info.rcMonitor))
+                if !GetMonitorInfoW(mon, &mut info).as_bool() {
+                    return false;
+                }
+                let monitor = displays::rect_to_pixel(info.rcMonitor);
+                let work = displays::rect_to_pixel(info.rcWork);
+                bounds.covers(monitor) && !maximized_work_area(style, work == monitor)
             }),
             own: false,
             transient,
@@ -250,10 +255,11 @@ pub fn still_fullscreen(hwnd: isize, monitor: &Display) -> bool {
 
 /// Dock follows the front app. Stage also needs underlying windows occupying the rail.
 
-pub fn local_fronts(displays: &[Display]) -> (Vec<Foreground>, Vec<Vec<PixelRect>>) {
+pub fn local_fronts(displays: &[Display]) -> (Vec<Foreground>, Vec<Vec<PixelRect>>, Vec<bool>) {
     struct Ctx<'a> {
         displays: &'a [Display],
         result: Vec<Foreground>,
+        maximized: Vec<bool>,
         obstacles: Vec<Vec<PixelRect>>,
         own_pid: u32,
     }
@@ -280,6 +286,7 @@ pub fn local_fronts(displays: &[Display]) -> (Vec<Foreground>, Vec<Vec<PixelRect
                 return BOOL(1);
             }
             if !local.transient && local.rect.width() > 0 && local.rect.height() > 0 {
+                ctx.maximized[idx] |= local.maximized;
                 for (display, rects) in ctx.displays.iter().zip(&mut ctx.obstacles) {
                     let b = display.bounds;
                     if local.rect.left < b.right && local.rect.right > b.left
@@ -298,6 +305,7 @@ pub fn local_fronts(displays: &[Display]) -> (Vec<Foreground>, Vec<Vec<PixelRect
     let mut ctx = Ctx {
         displays,
         result: vec![Foreground::default(); displays.len()],
+        maximized: vec![false; displays.len()],
         obstacles: vec![Vec::new(); displays.len()],
         own_pid: std::process::id(),
     };
@@ -309,7 +317,7 @@ pub fn local_fronts(displays: &[Display]) -> (Vec<Foreground>, Vec<Vec<PixelRect
         }
         let _ = EnumWindows(Some(proc), LPARAM((&mut ctx as *mut Ctx<'_>) as isize));
     }
-    (ctx.result, ctx.obstacles)
+    (ctx.result, ctx.obstacles, ctx.maximized)
 }
 
 /// Resolves an active owned modal popup when the main window is disabled (`!IsWindowEnabled`).
@@ -503,9 +511,29 @@ pub fn rect_of(hwnd: isize) -> Option<PixelRect> {
     displays::get_window_rect(hwnd)
 }
 
+// With both system bars hidden a maximized frameless window can fill the monitor.
+// Electron retains its resize frame and min/max controls in this state.
+fn maximized_work_area(style: u32, work_fills_monitor: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WS_THICKFRAME, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP};
+    let controls = WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0;
+    work_fills_monitor && style & WS_POPUP.0 == 0 && style & controls == controls
+}
+
 fn maximized_window(zoomed: bool, style: u32, fills_monitor: impl FnOnce() -> bool) -> bool {
     // Frameless maximized apps respect the work area. Preserve borderless fullscreen.
     zoomed && ((style & WS_CAPTION.0) != 0 || !fills_monitor())
+}
+
+#[test]
+fn frameless_maximize_with_no_reserved_work_area() {
+    let zoomed = |style, work_fills_monitor| {
+        maximized_window(true, style, || !maximized_work_area(style, work_fills_monitor))
+    };
+    assert!(zoomed(0x15070000, true));
+    assert!(!zoomed(0x15070000, false));
+    assert!(!zoomed(0x15030000, true));
+    assert!(!zoomed(0x95070000, true));
+    assert!(!maximized_window(false, 0x15070000, || false));
 }
 
 #[test]

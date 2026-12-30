@@ -44,3 +44,22 @@ pub fn access_sound(level: Option<u8>, mute: Option<bool>) -> Option<SoundState>
         res
     }
 }
+
+/// Reads only the default playback endpoint's scalar level (no audio capture).
+/// Keep this COM interface on the media worker's initialized apartment.
+pub struct OutputMeter(windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation);
+
+impl OutputMeter {
+    pub fn open() -> Option<Self> {
+        unsafe {
+            let devices: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+            Some(Self(device.Activate(CLSCTX_ALL, None).ok()?))
+        }
+    }
+
+    pub fn peak(&self) -> Option<f32> {
+        unsafe { self.0.GetPeakValue().ok() }
+    }
+}
