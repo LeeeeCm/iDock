@@ -1,0 +1,14 @@
+[package]
+name = "idock-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "iDock"
+path = "src/main.rs"
+
+[dependencies]
+idock-core.workspace = true
+idock-ui.workspace = true
+idock-win32.workspace = true

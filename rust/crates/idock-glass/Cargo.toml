@@ -1,0 +1,18 @@
+[package]
+name = "idock-glass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+idock-core.workspace = true
+idock-win32.workspace = true
+windows-core.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+]
