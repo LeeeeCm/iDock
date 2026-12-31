@@ -83,7 +83,7 @@ pub struct UiaTrayRef {
     pub runtime_id: Vec<i32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayItem {
     pub key: String,
     pub name: String,

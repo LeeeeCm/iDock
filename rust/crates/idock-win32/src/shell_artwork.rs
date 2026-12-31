@@ -25,7 +25,7 @@ unsafe extern "system" {
 use crate::taskbar::wide;
 
 /// Premultiplied 32bpp BGRA bitmap ready for `ID2D1Bitmap1::CreateBitmap`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconBitmap {
     pub width: u32,
     pub height: u32,

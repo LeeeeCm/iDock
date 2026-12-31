@@ -158,6 +158,7 @@ struct BgWorker {
     rx: mpsc::Receiver<BgEvent>,
     handle: Option<JoinHandle<()>>,
     scan_in_flight: bool,
+    tray_scan_in_flight: bool,
 }
 
 impl BgWorker {
@@ -322,12 +323,20 @@ impl BgWorker {
             rx: ev_rx,
             handle: Some(handle),
             scan_in_flight: false,
+            tray_scan_in_flight: false,
         }
     }
 
     fn send(&self, cmd: BgCmd) {
         if let Some(ref tx) = self.tx {
             let _ = tx.send(cmd);
+        }
+    }
+
+    fn request_tray_scan(&mut self) {
+        if !self.tray_scan_in_flight {
+            self.tray_scan_in_flight = true;
+            self.send(BgCmd::ScanTray);
         }
     }
 
@@ -1838,17 +1847,30 @@ impl HostState {
                     }
                 }
                 BgEvent::TrayScanned { items, needs_overflow } => {
-                    if self.bar_win.visible && self.bar_state.page == BarPage::Tray {
+                    self.bg_worker.tray_scan_in_flight = false;
+                    if self.tray_panel_open() {
                         let live = self
                             .tray_service
                             .as_ref()
                             .map(|ts| ts.snapshot())
                             .unwrap_or_default();
                         let merged = tray::merge_tray_items(items, live);
+                        let overflow = self.tray_service.is_none() && needs_overflow;
+                        if !self.bar_state.tray_loading
+                            && self.bar_state.tray_needs_overflow == overflow
+                            && self.bar_state.tray_items == merged
+                        {
+                            continue;
+                        }
+                        if let Some(BarHit::TrayItem(i)) = self.bar_state.hovered
+                            && self.bar_state.tray_items.get(i).map(|it| &it.key)
+                                != merged.get(i).map(|it| &it.key)
+                        {
+                            self.bar_state.hovered = None;
+                        }
                         self.bar_state.tray_items = merged;
                         self.bar_state.tray_loading = false;
-                        self.bar_state.tray_needs_overflow =
-                            self.tray_service.is_none() && needs_overflow;
+                        self.bar_state.tray_needs_overflow = overflow;
                         // Dynamically fit height for the number of tray icon rows (1..6 rows)
                         let rows = self.bar_state.tray_items.len().div_ceil(5).clamp(1, 6);
                         let footer_h = if self.bar_state.tray_needs_overflow { 72.0 } else { 34.0 };
@@ -1949,6 +1971,10 @@ impl HostState {
             m.bar_state.volume_muted = self.bar_state.volume_muted;
         }
         true
+    }
+
+    fn tray_panel_open(&self) -> bool {
+        self.bar_win.visible && !self.bar_win.closing && self.bar_state.page == BarPage::Tray
     }
 
     fn ensure_anim_timer(&mut self) {
@@ -4292,7 +4318,7 @@ impl HostState {
                 self.bar_state.tray_items.clear();
             }
             // Always scan Explorer UIA + NotifyIconSettings so ALL Windows tray apps appear!
-            self.bg_worker.send(BgCmd::ScanTray);
+            self.bg_worker.request_tray_scan();
         }
 
         let disp = self.monitors[mon_idx].display.clone();
@@ -4950,7 +4976,7 @@ impl HostState {
                     if let Some(ref ts) = self.tray_service {
                         ts.discover_message_only();
                     }
-                    self.bg_worker.send(BgCmd::ScanTray);
+                    self.bg_worker.request_tray_scan();
                 } else if matches!(self.bar_state.page, BarPage::Start | BarPage::Search) {
                     self.bar_state.catalog_loading = true;
                     self.bg_worker.send(BgCmd::ScanStartCatalog);
@@ -6025,8 +6051,8 @@ unsafe extern "system" fn host_wndproc(
                 handled = Some(LRESULT(0));
             }
             WM_APP_TRAY_CHANGED if hwnd == host.main_hwnd => {
-                if host.bar_win.visible && host.bar_state.page == BarPage::Tray {
-                    host.bg_worker.send(BgCmd::ScanTray);
+                if host.tray_panel_open() {
+                    host.bg_worker.request_tray_scan();
                 }
                 handled = Some(LRESULT(0));
             }
@@ -6113,6 +6139,10 @@ unsafe extern "system" fn host_wndproc(
                         host.check_coverage();
                     }
                     TIMER_TICK => {
+                        // Explorer-only icons can disappear without a live tray notification.
+                        if host.tray_panel_open() {
+                            host.bg_worker.request_tray_scan();
+                        }
                         let bar_changed = host.sync_clock_and_battery();
                         if bar_changed {
                             for i in 0..host.monitors.len() {
