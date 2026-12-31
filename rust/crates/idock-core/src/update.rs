@@ -22,7 +22,7 @@ impl SemVer {
     pub const CURRENT: Self = Self {
         major: 0,
         minor: 0,
-        patch: 5,
+        patch: 6,
     };
 
     pub fn parse_exact(tag: &str) -> Option<Self> {

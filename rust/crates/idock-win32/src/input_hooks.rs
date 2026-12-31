@@ -12,7 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG,
-    PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
@@ -40,6 +40,7 @@ pub enum InputHookEvent {
 }
 
 struct SharedHookState {
+    stopping: std::sync::atomic::AtomicBool,
     watch_panels: std::sync::atomic::AtomicBool,
     bindings: AtomicU8,
     pass_through: Mutex<Vec<PixelRect>>,
@@ -76,6 +77,7 @@ impl InputHookService {
     pub fn start_with_notify(notify: Option<(isize, u32)>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(SharedHookState {
+            stopping: Default::default(),
             watch_panels: Default::default(),
             bindings: AtomicU8::new(0),
             pass_through: Mutex::new(Vec::new()),
@@ -116,6 +118,7 @@ impl InputHookService {
 
 impl Drop for InputHookService {
     fn drop(&mut self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
         let tid = self.thread_id.load(Ordering::SeqCst);
         if tid != 0 {
             unsafe {
@@ -126,6 +129,18 @@ impl Drop for InputHookService {
             let _ = w.join();
         }
     }
+}
+
+#[test]
+fn immediate_hook_shutdown_does_not_wait_for_input() {
+    let (done, finished) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        drop(InputHookService::start());
+        done.send(()).unwrap();
+    });
+    finished.recv_timeout(std::time::Duration::from_secs(3))
+        .expect("hook thread missed shutdown during startup");
+    worker.join().unwrap();
 }
 
 struct LocalHookMachine {
@@ -145,11 +160,17 @@ thread_local! {
 
 fn run_hook_thread(shared: Arc<SharedHookState>, tid_out: Arc<AtomicU32>) {
     let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+    // Publish the ID only after PostThreadMessage can reach this thread.
+    let mut msg = MSG::default();
+    unsafe { let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE); }
     tid_out.store(tid, Ordering::SeqCst);
+    if shared.stopping.load(Ordering::SeqCst) {
+        return;
+    }
 
     MACHINE.with(|m| {
         *m.borrow_mut() = Some(LocalHookMachine {
-            shared,
+            shared: Arc::clone(&shared),
             win_down: None,
             win_dirty: false,
             alt_down_phys: false,
@@ -170,8 +191,9 @@ fn run_hook_thread(shared: Arc<SharedHookState>, tid_out: Arc<AtomicU32>) {
         SetWindowsHookExW(WH_MOUSE_LL, Some(panel_pointer), hmod.map(Into::into), 0).unwrap_or_default()
     };
     if !hook.is_invalid() || !pointer.is_invalid() {
-        let mut msg = MSG::default();
-        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        while !shared.stopping.load(Ordering::SeqCst)
+            && unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0
+        {
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -183,6 +205,7 @@ fn run_hook_thread(shared: Arc<SharedHookState>, tid_out: Arc<AtomicU32>) {
         }
     }
     MACHINE.with(|m| *m.borrow_mut() = None);
+    tid_out.store(0, Ordering::SeqCst);
 }
 
 // Only forward button presses while a panel is open. Never consume the target's click.
@@ -230,7 +253,8 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
     let mut mask_modifier = false;
 
     MACHINE.with(|cell| {
-        let mut borrow = cell.borrow_mut();
+        // A nested system callback must never unwind across the Win32 ABI.
+        let Ok(mut borrow) = cell.try_borrow_mut() else { return };
         let Some(m) = borrow.as_mut() else {
             return;
         };

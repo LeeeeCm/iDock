@@ -278,6 +278,7 @@ struct GuardRuntime {
 
 thread_local! {
     static GUARD_STATE: RefCell<Option<GuardRuntime>> = const { RefCell::new(None) };
+    static TRAY_CHANGE_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn parent_has_exited(handle: windows::Win32::Foundation::HANDLE) -> bool {
@@ -290,11 +291,25 @@ unsafe extern "system" fn guard_listener_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    dispatch_guard_message(hwnd, msg, wparam, lparam)
+}
+
+#[test]
+fn nested_guard_notification_during_layout_is_safe() {
+    GUARD_STATE.with(|state| {
+        let _layout = state.borrow_mut();
+        dispatch_guard_message(HWND::default(), APPBAR_CALLBACK_MSG, WPARAM(1), LPARAM(0));
+        assert!(TRAY_CHANGE_PENDING.replace(false));
+    });
+}
+
+fn dispatch_guard_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_GUARD_LINE => {
             let mut should_quit = false;
             GUARD_STATE.with(|cell| {
-                let mut borrow = cell.borrow_mut();
+                // A queued heartbeat is drained together with the next one.
+                let Ok(mut borrow) = cell.try_borrow_mut() else { return };
                 let Some(rt) = borrow.as_mut() else {
                     return;
                 };
@@ -362,7 +377,7 @@ unsafe extern "system" fn guard_listener_proc(
         WM_TIMER if wparam.0 == TIMER_POLL => {
             let mut should_quit = false;
             GUARD_STATE.with(|cell| {
-                let mut borrow = cell.borrow_mut();
+                let Ok(mut borrow) = cell.try_borrow_mut() else { return };
                 let Some(rt) = borrow.as_mut() else {
                     return;
                 };
@@ -377,6 +392,9 @@ unsafe extern "system" fn guard_listener_proc(
                     return;
                 }
                 let tray_shown = || rt.snapshot.iter().any(|&t| rt.windows.shown(t));
+                if TRAY_CHANGE_PENDING.replace(false) {
+                    rt.reservations.on_tray_change();
+                }
                 rt.reservations.poll_timers(&tray_shown);
             });
             if should_quit {
@@ -386,7 +404,12 @@ unsafe extern "system" fn guard_listener_proc(
         }
         APPBAR_CALLBACK_MSG => {
             GUARD_STATE.with(|cell| {
-                if let Some(rt) = cell.borrow_mut().as_mut() {
+                // Shell calls may synchronously dispatch messages while updating work areas.
+                let Ok(mut slot) = cell.try_borrow_mut() else {
+                    TRAY_CHANGE_PENDING.set(true);
+                    return;
+                };
+                if let Some(rt) = slot.as_mut() {
                     rt.reservations.on_tray_change();
                 }
             });
@@ -394,7 +417,9 @@ unsafe extern "system" fn guard_listener_proc(
         }
         _ => {
             GUARD_STATE.with(|cell| {
-                if let Some(rt) = cell.borrow_mut().as_mut() {
+                // Match MenuReservations::on_broadcast's suppression during update.
+                let Ok(mut slot) = cell.try_borrow_mut() else { return };
+                if let Some(rt) = slot.as_mut() {
                     let tray_shown = || rt.snapshot.iter().any(|&t| rt.windows.shown(t));
                     rt.reservations.on_broadcast(msg, wparam.0, &tray_shown);
                 }
@@ -599,7 +624,11 @@ pub fn run_guard(parent_pid_str: &str) -> i32 {
             || {},
             move |hwnd| {
                 GUARD_STATE.with(|cell| {
-                    if let Some(rt) = cell.borrow_mut().as_mut() {
+                    let Ok(mut slot) = cell.try_borrow_mut() else {
+                        TRAY_CHANGE_PENDING.set(true);
+                        return;
+                    };
+                    if let Some(rt) = slot.as_mut() {
                         for &bar in &rt.snapshot {
                             if bar.handle == hwnd {
                                 if !TaskbarOpacity::is_transparent(bar) {
@@ -627,7 +656,7 @@ pub fn run_guard(parent_pid_str: &str) -> i32 {
         drop(out);
 
         let mut msg = MSG::default();
-        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
             unsafe {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -641,7 +670,8 @@ pub fn run_guard(parent_pid_str: &str) -> i32 {
 
     // Guaranteed restoration in reverse order matching TaskbarGuard.cs finally block.
     GUARD_STATE.with(|cell| {
-        if let Some(mut rt) = cell.borrow_mut().take() {
+        let runtime = cell.borrow_mut().take();
+        if let Some(mut rt) = runtime {
             let tray_shown = || rt.snapshot.iter().any(|&t| rt.windows.shown(t));
             rt.reservations.dispose(&tray_shown);
             rt.opacity.restore();

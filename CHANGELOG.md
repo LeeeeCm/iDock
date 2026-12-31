@@ -1,5 +1,11 @@
 # iDock 更新日志
 
+## [0.0.6](https://github.com/LeeeeCm/iDock/releases/tag/0.0.6)
+
+- 修复快速启动后立即退出时，键盘监听线程可能一直等待、导致 iDock 无法退出的问题。
+- 修复读取部分含中文或其他多字节字符的托盘应用路径时可能闪退的问题。
+- 修复调整桌面工作区时，重复收到系统通知可能导致任务栏守护进程退出的问题。
+
 ## [0.0.5](https://github.com/LeeeeCm/iDock/releases/tag/0.0.5)
 
 - 修复单按左、右 Win 键打开开始菜单时 iDock 可能直接退出的问题。

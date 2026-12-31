@@ -315,7 +315,9 @@ fn run_tray_thread(shared: Arc<SharedTrayState>) {
                 let _ = SetTimer(Some(hwnd), 1, 1000, None);
             }
             let mut msg = MSG::default();
-            while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+            while !shared.stopped.load(Ordering::SeqCst)
+                && unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0
+            {
                 unsafe {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -882,6 +884,16 @@ fn read_reg_u32(key: HKEY, name: &str) -> Option<u32> {
     Some(val)
 }
 
+#[test]
+fn tray_paths_preserve_unicode_and_expand_known_folders() {
+    let path = format!(r"C:\{}\托盘.exe", "中".repeat(13));
+    assert_eq!(expand_known_folder_prefix(&path), path);
+    let known = r"{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}\托盘.exe";
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        assert_eq!(expand_known_folder_prefix(known), format!(r"{base}\托盘.exe"));
+    }
+}
+
 fn expand_known_folder_prefix(path: &str) -> String {
     const MAP: [(&str, &str); 4] = [
         ("{6D809377-6AF0-444B-8957-A3773F02200E}", "ProgramFiles"),
@@ -890,14 +902,16 @@ fn expand_known_folder_prefix(path: &str) -> String {
         ("{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}", "LOCALAPPDATA"),
     ];
     for (guid, env_key) in MAP {
-        if path.len() >= guid.len() && path[..guid.len()].eq_ignore_ascii_case(guid) {
+        if let Some((prefix, suffix)) = path.split_at_checked(guid.len())
+            && prefix.eq_ignore_ascii_case(guid)
+        {
             if let Ok(base) = std::env::var(env_key) {
                 let prefix = if env_key == "SystemRoot" {
                     format!("{base}\\System32")
                 } else {
                     base
                 };
-                return format!("{prefix}{}", &path[guid.len()..]);
+                return format!("{prefix}{suffix}");
             }
         }
     }
