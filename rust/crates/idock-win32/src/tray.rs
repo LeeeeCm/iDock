@@ -1432,7 +1432,7 @@ fn decode_png_to_icon_bitmap(bytes: &[u8]) -> Option<IconBitmap> {
     Some(IconBitmap { width: w, height: h, bgra })
 }
 
-fn enrich_tray_item_art(meta: &[RegTrayMeta], label: &str) -> (Option<IconBitmap>, Option<String>) {
+fn best_tray_meta<'a>(meta: &'a [RegTrayMeta], label: &str) -> Option<&'a RegTrayMeta> {
     let norm = norm_tray_str(label);
     let line_norm = norm_tray_str(label.lines().next().unwrap_or(label));
     let best = meta
@@ -1442,23 +1442,27 @@ fn enrich_tray_item_art(meta: &[RegTrayMeta], label: &str) -> (Option<IconBitmap
             let s2 = match_score(&line_norm, &m.tip_line_norm);
             let s3 = match_score(&norm, &m.file_norm);
             let s4 = match_score(&line_norm, &m.product_norm);
-            (m, s1.max(s2).max(s3).max(s4))
+            // Several notification icons can share an executable. Prefer the
+            // exact full tooltip, then the first line, before generic file art.
+            (m, (s1.max(s2).max(s3).max(s4), s1, s2))
         })
         .max_by_key(|(_, s)| *s);
 
-    let Some((m, score)) = best else {
+    let (m, score) = best?;
+    (score.0 != 0).then_some(m)
+}
+
+fn enrich_tray_item_art(meta: &[RegTrayMeta], label: &str) -> (Option<IconBitmap>, Option<String>) {
+    let Some(m) = best_tray_meta(meta, label) else {
         return (None, None);
     };
-    if score == 0 {
-        return (None, None);
-    }
     let exe = if !m.exe_path.is_empty() && std::path::Path::new(&m.exe_path).exists() {
         Some(m.exe_path.clone())
     } else {
         None
     };
     // Always show our live embedded black-background iDock icon instead of a stale cached C# PNG!
-    if norm == "idock"
+    if norm_tray_str(label) == "idock"
         && let Ok(cur) = std::env::current_exe()
     {
         let cur_str = cur.to_string_lossy().into_owned();
@@ -1543,7 +1547,10 @@ pub fn read_explorer_tray_items() -> Vec<TrayItem> {
                 if name.trim().is_empty() {
                     continue;
                 }
-                if unsafe { el.GetCurrentPattern(UIA_InvokePatternId) }.is_err() {
+                // A right-click-only icon may expose ShowContextMenu but no left-click Invoke.
+                if unsafe { el.GetCurrentPattern(UIA_InvokePatternId) }.is_err()
+                    && el.cast::<IUIAutomationElement3>().is_err()
+                {
                     continue;
                 }
                 let Some(rid) = read_runtime_id(&el) else {
@@ -1562,21 +1569,11 @@ pub fn read_explorer_tray_items() -> Vec<TrayItem> {
         return Vec::new();
     }
     let meta = load_reg_tray_meta();
-    let mut seen_dedup: HashSet<(String, String)> = HashSet::new();
+
     let mut out = Vec::new();
     for (key, raw_name, root, bridge, runtime_id) in raw_buttons {
         let name = raw_name.trim().to_string();
         let (icon, exe_path) = enrich_tray_item_art(&meta, &name);
-        // Deduplicate apps that register multiple identical UIA icons (e.g. Wallpaper Engine per-monitor
-        // helpers or duplicate overflow/taskbar projections) by (normalized first-line name, exe path).
-        let first_line = norm_tray_str(name.lines().next().unwrap_or(&name));
-        let exe_key = exe_path
-            .as_deref()
-            .map(|p| p.to_ascii_lowercase())
-            .unwrap_or_default();
-        if !first_line.is_empty() && !seen_dedup.insert((first_line, exe_key)) {
-            continue;
-        }
         out.push(TrayItem {
             key,
             initial_name: name.clone(),
@@ -1597,117 +1594,84 @@ pub fn read_explorer_tray_items() -> Vec<TrayItem> {
             exe_path,
         });
     }
-    out
+    deduplicate_explorer(out)
 }
 
-fn canonical_exe_name(item: &TrayItem) -> String {
-    let raw = item
-        .exe_path
-        .as_deref()
-        .or(item.panel_path.as_deref())
-        .unwrap_or("");
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return String::new();
+fn tray_path(item: &TrayItem) -> &str {
+    item.exe_path.as_deref().filter(|p| !p.is_empty())
+        .or(item.panel_path.as_deref()).unwrap_or("").trim()
+}
+
+// Preserve punctuation and secondary lines: both can distinguish accounts.
+fn tray_label(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn compatible_paths(a: &TrayItem, b: &TrayItem) -> bool {
+    let (a, b) = (tray_path(a), tray_path(b));
+    a.is_empty() || b.is_empty() || a.eq_ignore_ascii_case(b)
+}
+
+fn deduplicate_explorer(fallback: Vec<TrayItem>) -> Vec<TrayItem> {
+    let mut remaining: Vec<TrayItem> = Vec::new();
+    for item in fallback {
+        let label = tray_label(&item.name);
+        if let Some(other) = remaining.iter_mut().find(|other| {
+            other.key == item.key || (!label.is_empty() && label == tray_label(&other.name)
+                && compatible_paths(other, &item)
+                && (!tray_path(other).is_empty() || !tray_path(&item).is_empty()))
+        }) {
+            if other.icon.is_none() { other.icon = item.icon; }
+            if tray_path(other).is_empty() { other.exe_path = item.exe_path; }
+        } else {
+            remaining.push(item);
+        }
     }
-    std::path::Path::new(trimmed)
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(trimmed)
-        .to_ascii_lowercase()
+
+    remaining
 }
 
-/// Merges direct `TrayService` live callbacks with Explorer UIA tray items (`TrayItems.Merge` parity)
-/// and deduplicates apps appearing in both `TrayService` and Explorer UIA (by normalized tooltip
-/// OR matching executable filename so apps like Argus / Wallpaper Engine never appear twice!).
-pub fn merge_tray_items(mut fallback: Vec<TrayItem>, live: Vec<TrayItem>) -> Vec<TrayItem> {
-    let matches_tip = |value: &str, tip: &str| -> bool {
-        let v = norm_tray_str(value.lines().next().unwrap_or(value));
-        let t = norm_tray_str(tip.lines().next().unwrap_or(tip));
-        !t.is_empty()
-            && !v.is_empty()
-            && (v == t || v.starts_with(&t) || t.starts_with(&v))
-    };
-    let same_exe = |a: &TrayItem, b: &TrayItem| -> bool {
-        let ea = canonical_exe_name(a);
-        let eb = canonical_exe_name(b);
-        !ea.is_empty() && ea == eb
-    };
-    let mut result: Vec<TrayItem> = Vec::with_capacity(live.len() + fallback.len());
-    let mut seen: Vec<(String, String)> = Vec::new();
-    let is_dup = |seen: &[(String, String)], name: &str, exe: &str| -> bool {
-        let n = norm_tray_str(name.lines().next().unwrap_or(name));
-        seen.iter().any(|(sn, se)| {
-            let exe_match = !exe.is_empty() && !se.is_empty() && exe == se;
-            let name_match = !n.is_empty()
-                && !sn.is_empty()
-                && (n == *sn || n.starts_with(sn.as_str()) || sn.starts_with(n.as_str()));
-            (name_match && (exe_match || exe.is_empty() || se.is_empty()))
-                || (exe_match && (name_match || n.is_empty() || sn.is_empty()))
-        })
-    };
-
+/// Pair an Explorer action with at most one live icon. A process can own
+/// several unrelated icons; neither a basename nor a tooltip prefix identifies one.
+pub fn merge_tray_items(fallback: Vec<TrayItem>, live: Vec<TrayItem>) -> Vec<TrayItem> {
+    let mut remaining = deduplicate_explorer(fallback);
+    let mut result: Vec<TrayItem> = Vec::with_capacity(live.len() + remaining.len());
     for mut item in live {
-        item.name = item.name.trim().to_string();
-        let pos = fallback.iter().position(|e| {
-            matches_tip(&e.name, &item.name)
-                || matches_tip(&e.name, &item.initial_name)
-                || same_exe(e, &item)
-        });
-        let other = pos.map(|idx| fallback.remove(idx));
-        fallback.retain(|e| {
-            !(same_exe(e, &item)
-                || (matches_tip(&e.name, &item.name)
-                    && (canonical_exe_name(e).is_empty() || canonical_exe_name(&item).is_empty())))
-        });
-        if !item.target.callable() {
-            if let Some(mut o) = other {
-                if item.icon.is_some() {
-                    o.icon = item.icon;
-                }
-                let exe = canonical_exe_name(&o);
-                if !is_dup(&seen, &o.name, &exe) {
-                    seen.push((norm_tray_str(o.name.lines().next().unwrap_or(&o.name)), exe));
-                    result.push(o);
-                }
-            }
-            continue;
+        if !item.target.callable() { continue; }
+        item.name = item.name.trim().to_owned();
+        let name = tray_label(&item.name);
+        let initial = tray_label(&item.initial_name);
+        let mut matches = remaining.iter().enumerate().filter_map(|(index, other)| {
+            if !compatible_paths(&item, other) { return None; }
+            let label = tray_label(&other.name);
+            let exact_path = !tray_path(&item).is_empty() && !tray_path(other).is_empty();
+            let score = if !name.is_empty() && name == label { 4 }
+                else if !initial.is_empty() && initial == label { 2 }
+                else if exact_path && name.is_empty() && initial.is_empty() { 0 }
+                else { return None };
+            Some((score + i32::from(exact_path), index))
+        }).collect::<Vec<_>>();
+        matches.sort_unstable_by(|a, b| b.cmp(a));
+        if let Some(&(score, index)) = matches.first()
+            && !matches.get(1).is_some_and(|m| m.0 == score)
+        {
+            let other = remaining.remove(index);
+            if item.name.is_empty() { item.name = other.name; }
+            item.icon = item.icon.or(other.icon);
+            item.uia = item.uia.or(other.uia);
+            item.exe_path = item.exe_path.or(other.exe_path);
         }
         if item.name.is_empty() {
-            item.name = other
-                .as_ref()
-                .map(|o| o.name.clone())
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| {
-                    if item.initial_name.is_empty() {
-                        "后台应用".into()
-                    } else {
-                        item.initial_name.clone()
-                    }
-                });
+            item.name = if item.initial_name.is_empty() { "后台应用".into() } else { item.initial_name.clone() };
         }
-        if item.icon.is_none() {
-            item.icon = other.as_ref().and_then(|o| o.icon.clone());
-        }
-        if item.uia.is_none() {
-            item.uia = other.as_ref().and_then(|o| o.uia.clone());
-        }
-        if item.exe_path.is_none() {
-            item.exe_path = other.and_then(|o| o.exe_path);
-        }
-        let exe = canonical_exe_name(&item);
-        if !is_dup(&seen, &item.name, &exe) {
-            seen.push((norm_tray_str(item.name.lines().next().unwrap_or(&item.name)), exe));
+        if !result.iter().any(|prev| prev.target == item.target
+            || (prev.target.pid == item.target.pid && !name.is_empty()
+                && tray_label(&prev.name) == name && prev.icon.is_some() && prev.icon == item.icon))
+        {
             result.push(item);
         }
     }
-    for f in fallback {
-        let exe = canonical_exe_name(&f);
-        if !is_dup(&seen, &f.name, &exe) {
-            seen.push((norm_tray_str(f.name.lines().next().unwrap_or(&f.name)), exe));
-            result.push(f);
-        }
-    }
+    result.extend(remaining);
     result
 }
 
@@ -1764,6 +1728,50 @@ pub fn invoke_uia_tray_item(uia_ref: &UiaTrayRef, context_menu: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_tooltip_beats_shared_executable_name() {
+        let meta = ["Agent", "Agent Pro"].map(|tip| RegTrayMeta {
+            tip_norm: norm_tray_str(tip), tip_line_norm: norm_tray_str(tip),
+            file_norm: "agent".into(), product_norm: String::new(),
+            exe_path: "Agent.exe".into(), subkey: tip.into(),
+        });
+        assert_eq!(best_tray_meta(&meta, "Agent").unwrap().subkey, "Agent");
+        assert_eq!(best_tray_meta(&meta, "Agent Pro").unwrap().subkey, "Agent Pro");
+    }
+
+    fn tray_fixture(key: &str, name: &str, path: &str) -> TrayItem {
+        TrayItem {
+            key: key.into(), name: name.into(), initial_name: name.into(),
+            icon: None, hidden: false, panel_path: None, exe_path: Some(path.into()),
+            target: TrayTarget { owner: 0, pid: 0, thread: 0, id: 0, callback: 0, version: 0, guid: GUID::zeroed() },
+            uia: Some(UiaTrayRef { root: 1, bridge: 2, runtime_id: vec![key.len() as i32] }),
+        }
+    }
+
+    #[test]
+    fn tray_keeps_distinct_apps_and_secondary_icons() {
+        let fallback = vec![
+            tray_fixture("a", "Sync", r"C:\A\agent.exe"),
+            tray_fixture("bb", "Sync Pro", r"C:\A\agent.exe"),
+            tray_fixture("ccc", "Sync", r"D:\B\agent.exe"),
+        ];
+        assert_eq!(merge_tray_items(fallback.clone(), vec![]).len(), 3);
+        // A stale live registration must not consume another icon's UIA action.
+        let mut stale = tray_fixture("lost", "Sync Pro", r"C:\A\agent.exe");
+        stale.uia = None;
+        let merged = merge_tray_items(fallback, vec![stale]);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged.iter().find(|i| i.name == "Sync Pro").unwrap().key, "bb");
+    }
+
+    #[test]
+    fn tray_preserves_distinct_accounts_and_deduplicates_mirrors() {
+        let a = tray_fixture("one", "Mail\nPersonal", r"C:\Mail.exe");
+        let b = tray_fixture("work", "Mail\nWork", r"C:\Mail.exe");
+        let merged = merge_tray_items(vec![a.clone(), b, a], vec![]);
+        assert_eq!(merged.len(), 2);
+    }
 
     #[test]
     fn merge_tray_keeps_explorer_uia_fallback_items() {

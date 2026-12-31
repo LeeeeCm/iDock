@@ -627,6 +627,29 @@ impl Default for BarPanelState {
     }
 }
 
+fn tray_stencil(icon: &IconBitmap, ink: Rgba) -> Option<IconBitmap> {
+    if !idock_win32::shell_artwork::is_stencil(icon, 0.9) {
+        return None;
+    }
+    let mut tinted = icon.clone();
+    for px in tinted.bgra.chunks_exact_mut(4) {
+        let alpha = px[3] as u16;
+        for (channel, color) in px[..3].iter_mut().zip([ink.b, ink.g, ink.r]) {
+            *channel = ((color as u16 * alpha + 127) / 255) as u8;
+        }
+    }
+    Some(tinted)
+}
+
+#[test]
+fn tray_ink_preserves_alpha_and_colored_art() {
+    let mut icon = IconBitmap { width: 2, height: 1, bgra: vec![0,0,0,128, 0,0,0,0] };
+    let tinted = tray_stencil(&icon, Rgba::WHITE).unwrap();
+    assert_eq!(tinted.bgra, [128,128,128,128, 0,0,0,0]);
+    icon.bgra[0] = 128;
+    assert!(tray_stencil(&icon, Rgba::WHITE).is_none());
+}
+
 impl BarPanelState {
     pub fn heading(&self) -> &'static str {
         match self.page {
@@ -1011,7 +1034,9 @@ impl BarPanelState {
                         let cy = (rect.top + rect.bottom) * 0.5;
                         let ir = D2D_RECT_F { left: cx - 12.0, top: cy - 12.0, right: cx + 12.0, bottom: cy + 12.0 };
                         if let Some(ref bmp) = item.icon {
-                            draw_icon_bitmap(rt, ir, bmp)?;
+                            let ink = dev.ink.borrow_mut().resolve(ir, pal.ink);
+                            let tinted = tray_stencil(bmp, ink);
+                            draw_icon_bitmap(rt, ir, tinted.as_ref().unwrap_or(bmp))?;
                         } else {
                             vector_art::draw_default_art(dev, rt, ir, &item.name)?;
                         }

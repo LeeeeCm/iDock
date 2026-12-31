@@ -262,6 +262,8 @@ impl TrayMenuTracker {
         let mut pid = 0u32;
         if unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) } == 0
             || pid == std::process::id()
+            || (self.tracked_panel != 0 && self.tracked_pid != pid)
+            || (self.owner_pid != 0 && self.owner_pid != pid)
         {
             return;
         }
@@ -275,6 +277,14 @@ impl TrayMenuTracker {
         let mut cls_buf = [0u16; 64];
         let cls_len = unsafe { GetClassNameW(hwnd, &mut cls_buf) } as usize;
         let cls = String::from_utf16_lossy(&cls_buf[..cls_len]);
+
+        if self.owner_pid == 0 && self.tracked_panel == 0
+            && !self.owner_path.as_ref().is_some_and(|want| {
+                windows_api::executable_for_pid(pid).is_some_and(|p| p.eq_ignore_ascii_case(want))
+            })
+        {
+            return;
+        }
 
         // Skin standard #32768 Win32 context menus with Win11 rounded corners & theme
         if cls == "#32768" {
@@ -328,17 +338,6 @@ impl TrayMenuTracker {
             if !is_tray_panel_style(&cls, style, ex, clipped) {
                 return;
             }
-            let pid_ok = if self.owner_pid != 0 {
-                pid == self.owner_pid
-            } else if let Some(ref want) = self.owner_path {
-                windows_api::executable_for_pid(pid)
-                    .is_some_and(|p| p.eq_ignore_ascii_case(want))
-            } else {
-                false
-            };
-            if !pid_ok {
-                return;
-            }
             self.tracked_panel = h;
             self.tracked_pid = pid;
             self.observed = true;
@@ -387,6 +386,25 @@ fn apply_dwm_menu_skin(hwnd: HWND, dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_anchor_keeps_visible_region_on_negative_origin_monitor() {
+        let work = PixelRect::new(-1920, -49, -384, 784);
+        let menu = PixelRect::new(800, 600, 1060, 800);
+        let region = PixelRect::new(12, 8, 248, 188);
+        for (x, y) in [(-1918, -47), (-386, -47), (-1918, 782), (-386, 782)] {
+            let click = PixelRect::new(x - 15, y - 15, x + 15, y + 15);
+            let placed = anchor_tray_popup(menu, click, work, Some(region));
+            let visible = PixelRect::new(
+                placed.left + region.left, placed.top + region.top,
+                placed.left + region.right, placed.top + region.bottom,
+            );
+            assert!(work.covers(visible));
+            assert!(visible.left == x || visible.right == x);
+            assert!(visible.top == y || visible.bottom == y);
+            assert_eq!(anchor_tray_popup(placed, click, work, Some(region)), placed);
+        }
+    }
 
     #[test]
     fn tray_anchor_clamps_into_work_area() {

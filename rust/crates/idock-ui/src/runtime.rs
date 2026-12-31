@@ -6757,8 +6757,6 @@ unsafe extern "system" fn host_wndproc(
             }
             WM_RBUTTONUP => {
                 let (px, py) = lparam_xy(lparam);
-                let mut screen_pt = POINT::default();
-                let _ = unsafe { GetCursorPos(&mut screen_pt) };
                 if let Some(WindowRole::Dock(idx)) = role {
                     if host.gallery_win.visible && host.gallery_state.mode == GalleryMode::Preview {
                         host.finish_close_gallery();
@@ -6786,7 +6784,7 @@ unsafe extern "system" fn host_wndproc(
                         _ => {}
                     }
                 } else if let Some(WindowRole::BarPanel) = role
-                    && host.bar_state.page == BarPage::Tray
+                    && host.tray_panel_open()
                 {
                     let mon = host.bar_win.monitor_idx;
                     let scale = host.monitors[mon].display.scale as f32;
@@ -6794,6 +6792,11 @@ unsafe extern "system" fn host_wndproc(
                         host.bar_state.hit_test(px as f32 / scale, py as f32 / scale)
                         && let Some(item) = host.bar_state.tray_items.get(i).cloned()
                     {
+                        // Anchor to the event, even when the cursor has since crossed monitors.
+                        let mut screen_pt = POINT { x: px, y: py };
+                        if !unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut screen_pt) }.as_bool() {
+                            return;
+                        }
                         let half = host.monitors[mon].display.px(12.0);
                         let rect = PixelRect::new(
                             screen_pt.x - half,
@@ -6802,16 +6805,17 @@ unsafe extern "system" fn host_wndproc(
                             screen_pt.y + half,
                         );
                         let dark = !host.prefs.is_light_panel(read_system_light_theme());
-                        if item.target.callable()
+                        let sent = if item.target.callable()
                             && let Some(ref ts) = host.tray_service
                         {
                             let owner_path = windows_api::executable_for_pid(item.target.pid);
                             host.tray_tracker.follow(rect, item.target.pid, owner_path, dark);
                             unsafe { let _ = SetTimer(Some(host.main_hwnd), TIMER_TRAY_SKIN, 32, None); }
                             ts.prepare_context(&item, rect);
-                            let _ = ts.send_input(&item.target, 0x204, screen_pt.x, screen_pt.y);
-                            let _ = ts.send_input(&item.target, 0x205, screen_pt.x, screen_pt.y);
-                        } else if let Some(uia_ref) = item.uia.clone() {
+                            ts.send_input(&item.target, 0x204, screen_pt.x, screen_pt.y)
+                                && ts.send_input(&item.target, 0x205, screen_pt.x, screen_pt.y)
+                        } else { false };
+                        if !sent && let Some(uia_ref) = item.uia.clone() {
                             host.tray_tracker.follow(rect, 0, item.panel_path.clone(), dark);
                             unsafe { let _ = SetTimer(Some(host.main_hwnd), TIMER_TRAY_SKIN, 32, None); }
                             thread::spawn(move || {
