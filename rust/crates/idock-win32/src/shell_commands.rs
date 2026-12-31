@@ -176,3 +176,37 @@ pub fn launch(target: &LaunchTarget) -> bool {
         Err(_) => false,
     }
 }
+
+#[test]
+#[ignore = "Injects real Win keys. Run on an interactive desktop with iDock stopped."]
+fn win_tap_emits_once_and_releases_modifier() {
+    use crate::input_hooks::{InputHookEvent, InputHookService, SWITCH_APPS, SWITCH_OVERVIEW, SWITCH_START};
+    use std::time::Duration;
+
+    let hooks = InputHookService::start();
+    hooks.set_bindings(SWITCH_START | SWITCH_OVERVIEW | SWITCH_APPS);
+    std::thread::sleep(Duration::from_millis(200));
+    for key in [VK_LWIN, VK_RWIN] {
+        assert!(!modifiers_pressed());
+        let tap = [key_input(key.0, false, true), key_input(key.0, true, true)];
+        assert_eq!(unsafe { SendInput(&tap, size_of::<INPUT>() as i32) }, 2);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(hooks.try_recv(), Some(InputHookEvent::ToggleStart));
+        assert_eq!(hooks.try_recv(), None);
+        assert!(!modifiers_pressed());
+    }
+    for (modifier, key, expected) in [
+        (VK_LWIN, b'S' as u16, InputHookEvent::ToggleSearch),
+        (VK_RWIN, VK_TAB.0, InputHookEvent::ToggleOverview),
+        (VK_MENU, VK_TAB.0, InputHookEvent::SwitchNext),
+    ] {
+        assert!(send_chord(modifier.0, key));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(hooks.try_recv(), Some(expected));
+        if modifier == VK_MENU {
+            assert_eq!(hooks.try_recv(), Some(InputHookEvent::SwitchCommit));
+        }
+        assert_eq!(hooks.try_recv(), None);
+        assert!(!modifiers_pressed());
+    }
+}

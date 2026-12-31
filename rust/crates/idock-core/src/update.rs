@@ -22,7 +22,7 @@ impl SemVer {
     pub const CURRENT: Self = Self {
         major: 0,
         minor: 0,
-        patch: 4,
+        patch: 5,
     };
 
     pub fn parse_exact(tag: &str) -> Option<Self> {
@@ -212,6 +212,11 @@ mod tests {
     use super::*;
     use p256::ecdsa::signature::Signer;
     use p256::ecdsa::SigningKey;
+
+    #[test]
+    fn updater_matches_package_version() {
+        assert_eq!(SemVer::CURRENT.to_string(), env!("CARGO_PKG_VERSION"));
+    }
 
     #[test]
     fn embedded_spki_loads_cleanly() {

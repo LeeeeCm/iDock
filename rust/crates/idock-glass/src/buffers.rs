@@ -2,6 +2,10 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 static BYTES_IN_USE: AtomicI64 = AtomicI64::new(0);
 
+// Both allocation tests assert exact deltas on the same process-wide counter.
+#[cfg(test)]
+pub(crate) static BUFFER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Returns total pixel buffer bytes currently allocated across all live glass channels.
 /// Must return to 0 once all panels unwatch / close.
 pub fn bytes_in_use() -> i64 {
@@ -67,6 +71,7 @@ mod tests {
 
     #[test]
     fn buffer_bytes_return_to_zero_on_drop() {
+        let _guard = BUFFER_TEST_LOCK.lock().unwrap();
         let base = bytes_in_use();
         {
             let mut buf = GlassBuffers::new(1000, 800);

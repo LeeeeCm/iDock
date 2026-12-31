@@ -15,7 +15,7 @@
 
 ## 快速开始
 
-1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/latest)，双击安装。0.0.4 采用 Rust 原生桌面版，内嵌 Inter 字体，无需安装 .NET，仅安装到当前用户。
+1. **安装**　下载 [Windows x64 离线安装包](https://github.com/LeeeeCm/iDock/releases/latest)，双击安装。0.0.5 采用 Rust 原生桌面版，内嵌 Inter 字体，无需安装 .NET，仅安装到当前用户。
 2. **先体验**　在开始菜单打开「iDock 预览」。它保留系统任务栏，不保存修改，也不接管 Windows 键。
 3. **正式使用**　退出预览，双击桌面的 iDock。默认在登录 Windows 后启动。点击 Dock 右侧方块，打开「iDock 设置 → 外观」，即可关闭「开机自启动」。关闭不影响当前会话，更新时保留选择。
 

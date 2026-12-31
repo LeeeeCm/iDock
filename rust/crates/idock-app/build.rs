@@ -31,7 +31,32 @@ fn main() {
         let license = manifest_dir.join("../idock-ui/fonts/inter/OFL.txt");
         println!("cargo:rerun-if-changed={}", license.display());
         let license = license.to_string_lossy().replace('\\', "\\\\");
-        let resources = format!("1 ICON \"{escaped}\"\nINTER_OFL RCDATA \"{license}\"\n");
+        let version = env!("CARGO_PKG_VERSION");
+        let numbers = version.replace('.', ",");
+        let resources = format!(r#"1 ICON "{escaped}"
+INTER_OFL RCDATA "{license}"
+1 VERSIONINFO
+FILEVERSION {numbers},0
+PRODUCTVERSION {numbers},0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "iDock"
+            VALUE "FileVersion", "{version}.0"
+            VALUE "ProductName", "iDock"
+            VALUE "ProductVersion", "{version}"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#);
         if std::fs::write(&rc_file, resources).is_ok()
             && let Some(rc_exe) = find_rc_exe()
             && Command::new(rc_exe)

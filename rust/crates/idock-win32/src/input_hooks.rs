@@ -227,6 +227,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
     let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let ll_alt_flag = (kb.flags.0 & 0x20) != 0; // LLKHF_ALTDOWN
     let mut swallow = false;
+    let mut mask_modifier = false;
 
     MACHINE.with(|cell| {
         let mut borrow = cell.borrow_mut();
@@ -280,9 +281,14 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                 let clean = !m.win_dirty && !cursor_in_passthrough(&m.shared);
                 m.win_down = None;
                 m.win_dirty = false;
-                if clean && (bindings & SWITCH_START) != 0 && shell_commands::release_start_key(vk) {
-                    m.shared.emit(InputHookEvent::ToggleStart);
-                    swallow = true;
+                if clean && (bindings & SWITCH_START) != 0 {
+                    // SendInput can synchronously re-enter this hook for the injected Win-up.
+                    let shared = Arc::clone(&m.shared);
+                    drop(borrow);
+                    if shell_commands::release_start_key(vk) {
+                        shared.emit(InputHookEvent::ToggleStart);
+                        swallow = true;
+                    }
                 }
             }
             return;
@@ -295,7 +301,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         {
             if !m.captured[vk as usize] {
                 m.win_dirty = true;
-                let _ = shell_commands::mask_modifier();
+                mask_modifier = true;
                 m.captured[vk as usize] = true;
                 m.shared.emit(InputHookEvent::ToggleSearch);
             }
@@ -308,7 +314,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
             if (bindings & SWITCH_OVERVIEW) != 0 && !cursor_in_passthrough(&m.shared) {
                 if !m.captured[vk as usize] {
                     m.win_dirty = true;
-                    let _ = shell_commands::mask_modifier();
+                    mask_modifier = true;
                     m.captured[vk as usize] = true;
                     m.shared.emit(InputHookEvent::ToggleOverview);
                 }
@@ -320,7 +326,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         // Alt + Tab (or Alt+Shift+Tab) -> macOS App Switcher HUD (swallows Windows Alt+Tab cleanly!)
         if is_down && vk == VK_TAB.0 && alt_down && !ctrl_down && !win_held {
             if (bindings & SWITCH_APPS) != 0 && !cursor_in_passthrough(&m.shared) {
-                let _ = shell_commands::mask_modifier();
+                mask_modifier = true;
                 m.alt_tab_active = true;
                 m.captured[vk as usize] = true;
                 let ev = if shift_down {
@@ -382,6 +388,10 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         }
     });
 
+    // As with Win-up, inject only after releasing the hook state.
+    if mask_modifier {
+        let _ = shell_commands::mask_modifier();
+    }
     if swallow {
         LRESULT(1)
     } else {

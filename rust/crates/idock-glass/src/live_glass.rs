@@ -410,6 +410,7 @@ mod tests {
 
     #[test]
     fn worker_renders_skips_unchanged_and_releases_buffers_on_retire() {
+        let _guard = crate::buffers::BUFFER_TEST_LOCK.lock().unwrap();
         let base_bytes = bytes_in_use();
         let fixture: PixelFixture = Arc::new(|rect, consume| {
             let data = vec![0x0040_80C0u32; (rect.width() * rect.height()) as usize];

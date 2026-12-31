@@ -1,5 +1,11 @@
 # iDock 更新日志
 
+## [0.0.5](https://github.com/LeeeeCm/iDock/releases/tag/0.0.5)
+
+- 修复单按左、右 Win 键打开开始菜单时 iDock 可能直接退出的问题。
+- 调整 Win+S、Win+Tab 和 Alt+Tab 的按键处理顺序，避免模拟按键期间重复访问键盘状态。
+- 在 Windows 文件属性中显示 iDock 的版本号，方便确认升级结果。
+
 ## [0.0.4](https://github.com/LeeeeCm/iDock/releases/tag/0.0.4)
 
 ### 新增
