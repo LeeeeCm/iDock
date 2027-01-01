@@ -109,8 +109,76 @@ enum IconReq {
     App { key: String, exe_path: Option<String>, app_id: Option<String>, hwnd: isize },
 }
 
-// Windows must handle both halves of an Alt+Tab round trip. The shell can
-// restore elevated fullscreen windows that an ordinary process cannot.
+fn overview_heading(count: usize) -> String {
+    format!("窗口总览    ·    显示器 1    ·    {} 个窗口", count)
+}
+
+// Fullscreen suppression applies to edge UI, not explicit keyboard shortcuts.
+fn switch_bindings(prefs: &DesktopPreferences) -> u8 {
+    let mut mask = 0;
+    if prefs.app_switcher {
+        mask |= SWITCH_APPS;
+    }
+    if prefs.window_overview {
+        mask |= SWITCH_OVERVIEW;
+    }
+    mask
+}
+
+// A timeout or a rejected request is never consent to restore the target.
+fn close_in_background(win: WindowRef) -> thread::JoinHandle<CloseOutcome> {
+    thread::spawn(move || close_window_blocking(&win))
+}
+
+#[test]
+#[ignore = "creates an isolated minimized native window"]
+fn regression_close_never_switches_to_a_game() {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, WS_DISABLED, WS_MINIMIZE};
+    use windows_core::w;
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("STATIC"), w!("close regression"),
+            WS_POPUP | WS_DISABLED | WS_MINIMIZE, -2000, -2000, 120, 80,
+            None, None, None, None,
+        ).unwrap();
+        let win = windows_api::window_identity(hwnd.0 as isize).unwrap();
+        assert!(IsIconic(hwnd).as_bool());
+        let worker = close_in_background(win);
+        let mut msg = MSG::default();
+        while !worker.is_finished() {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let outcome = worker.join().unwrap();
+        let minimized = IsIconic(hwnd).as_bool();
+        let _ = DestroyWindow(hwnd);
+        assert_eq!(outcome, CloseOutcome::NeedsAttention);
+        assert!(minimized, "close restored a minimized window");
+    }
+}
+
+#[test]
+fn regression_switch_shortcuts_follow_their_own_settings() {
+    for (app_switcher, window_overview, expected) in [
+        (true, true, SWITCH_APPS | SWITCH_OVERVIEW),
+        (false, true, SWITCH_OVERVIEW),
+        (true, false, SWITCH_APPS),
+        (false, false, 0),
+    ] {
+        let prefs = DesktopPreferences {
+            app_switcher, window_overview, allow_in_fullscreen: false,
+            ..Default::default()
+        };
+        assert_eq!(switch_bindings(&prefs), expected);
+        assert_eq!(switch_bindings(&DesktopPreferences {
+            allow_in_fullscreen: true, ..prefs
+        }), expected);
+    }
+}
+
+// Remember the fullscreen source for preview capture and monitor placement.
 #[derive(Default)]
 struct FullscreenReturn {
     source: isize,
@@ -133,7 +201,7 @@ impl FullscreenReturn {
 }
 
 #[test]
-fn fullscreen_round_trip_keeps_native_alt_tab_only_until_another_app() {
+fn fullscreen_round_trip_tracks_source_only_until_another_app() {
     let mut state = FullscreenReturn::default();
     state.observe(1, true, false);
     state.observe(0, false, true);
@@ -1251,18 +1319,7 @@ impl HostState {
         if self.guard.is_some() {
             mask |= SWITCH_START;
         }
-        let any_full_block = self
-            .monitors
-            .iter()
-            .any(|m| m.fullscreen && !self.prefs.allow_in_fullscreen);
-        if !any_full_block {
-            if self.prefs.app_switcher && (self.prefs.allow_in_fullscreen || self.fullscreen_return.source == 0) {
-                mask |= SWITCH_APPS;
-            }
-            if self.prefs.window_overview {
-                mask |= SWITCH_OVERVIEW;
-            }
-        }
+        mask |= switch_bindings(&self.prefs);
         if self.gallery_win.visible
             && !self.gallery_win.closing
             && self.gallery_state.mode == GalleryMode::Overview
@@ -1605,6 +1662,31 @@ impl HostState {
             .iter()
             .flat_map(|a| a.windows.iter().map(stage_key))
             .collect();
+        // Wait for the window scan: games can defer or decline a close request.
+        if self.gallery_win.visible && !self.gallery_win.closing
+            && matches!(self.gallery_state.mode, GalleryMode::Overview | GalleryMode::Preview)
+        {
+            let gallery = &mut self.gallery_state;
+            let before = gallery.cards.len();
+            let selected = gallery.cards.get(gallery.selected).map(|c| stage_key(&c.window));
+            gallery.cards.retain(|c| live_hwnds.contains(&stage_key(&c.window)));
+            if gallery.cards.len() != before {
+                self.thumbnails.clear();
+                gallery.hovered = None;
+                gallery.hits.clear();
+                if gallery.cards.is_empty() {
+                    self.begin_close_gallery();
+                } else {
+                    gallery.selected = gallery.cards.iter()
+                        .position(|c| Some(stage_key(&c.window)) == selected)
+                        .unwrap_or_else(|| gallery.selected.min(gallery.cards.len() - 1));
+                    if gallery.mode == GalleryMode::Overview {
+                        gallery.heading = overview_heading(gallery.cards.len());
+                    }
+                    self.paint_visible_popups();
+                }
+            }
+        }
         self.stage_retry_at.retain(|h, _| live_hwnds.contains(h));
         self.stage_preview_cache.retain(|h, _| live_hwnds.contains(h));
 
@@ -3530,7 +3612,7 @@ impl HostState {
             }
             ContextAction::CloseWindow(hwnd) => {
                 if let Some(win) = self.find_window_ref(hwnd) {
-                    self.close_window_with_attention(win);
+                    close_in_background(win);
                 }
             }
             ContextAction::LaunchItem(id) => {
@@ -3608,7 +3690,7 @@ impl HostState {
                     .flat_map(|a| a.windows.clone())
                     .collect();
                 for w in wins {
-                    self.close_window_with_attention(w);
+                    close_in_background(w);
                 }
             }
             ContextAction::OpenSettings => self.open_settings(mon_idx),
@@ -4829,17 +4911,6 @@ impl HostState {
         self.launch_throttle.finish(&item.id, clock::tick_ms(), started);
     }
 
-    fn close_window_with_attention(&self, win: WindowRef) {
-        thread::spawn(move || {
-            let outcome = close_window_blocking(&win);
-            if matches!(outcome, CloseOutcome::NeedsAttention | CloseOutcome::Denied)
-                && windows_api::foreground_handle() != win.handle
-            {
-                let _ = windows_api::activate_window(&win);
-            }
-        });
-    }
-
     fn handle_settings_click(&mut self, hit: SettingsHit, rect: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, x_dip: f32) {
         let mut next = self.prefs.clone();
         match hit {
@@ -5607,7 +5678,7 @@ impl HostState {
                                 })
                             })
                             .collect();
-                        let title = format!("窗口总览    ·    显示器 1    ·    {} 个窗口", cards.len());
+                        let title = overview_heading(cards.len());
                         self.open_gallery(0, GalleryMode::Overview, title, cards);
                     }
                 }
@@ -6023,7 +6094,7 @@ unsafe extern "system" fn host_wndproc(
                 let no_act = match role {
                     Some(WindowRole::Dock(_) | WindowRole::MenuBar(_) | WindowRole::Stage(_)) => true,
                     Some(WindowRole::Gallery) => {
-                        matches!(host.gallery_state.mode, GalleryMode::Preview | GalleryMode::Stage)
+                        matches!(host.gallery_state.mode, GalleryMode::Preview | GalleryMode::Stage | GalleryMode::Switch)
                     }
                     _ => false,
                 };
@@ -6724,16 +6795,13 @@ unsafe extern "system" fn host_wndproc(
                                     thread::spawn(move || { let _ = windows_api::activate_window(&card.window); });
                                 }
                             }
-                            GalleryHit::CloseCard(idx) => {
-                                if let Some(card) = host.gallery_state.cards.get(idx).cloned() {
-                                    host.close_window_with_attention(card.window);
-                                    host.gallery_state.cards.remove(idx);
-                                    if host.gallery_state.cards.is_empty() {
-                                        host.begin_close_gallery();
-                                    } else {
-                                        host.thumbnails.clear();
-                                        host.paint_visible_popups();
+                            hit @ (GalleryHit::CloseCard(_) | GalleryHit::CloseAppWindow(_)) => {
+                                if let Some(win) = host.gallery_state.close_target(hit) {
+                                    if host.gallery_state.mode == GalleryMode::Switch {
+                                        // Disarm the pending Alt-up commit before requesting close.
+                                        host.finish_close_gallery();
                                     }
+                                    close_in_background(win);
                                 }
                             }
                             GalleryHit::PrevPage => {

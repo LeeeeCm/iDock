@@ -372,7 +372,7 @@ impl HostState {
         };
         let window = card.window.clone();
         if matches!(hit, GalleryHit::CloseCard(_)) {
-            self.close_window_with_attention(window);
+            close_in_background(window);
         } else {
             rail.wait_exit = true;
             if rail.occupied {

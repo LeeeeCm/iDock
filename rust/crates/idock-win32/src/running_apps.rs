@@ -6,7 +6,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, GetForegroundWindow, GetMenuState, GetShellWindow,
+    EnumWindows, GetForegroundWindow, GetMenuState, GetShellWindow,
     GetSystemMenu, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     MF_BYCOMMAND, PostMessageW, SC_CLOSE, SW_MINIMIZE, ShowWindowAsync, WM_CLOSE, WM_SYSCOMMAND,
 };
@@ -201,12 +201,13 @@ impl AppTracker {
     }
 }
 
-/// Exact port of uncommitted `RunningApps.CanSysClose`.
+/// Prefer the system close command even for minimized windows.
 pub fn can_sys_close(hwnd: isize) -> bool {
     let h = HWND(hwnd as *mut c_void);
     unsafe {
         if IsIconic(h).as_bool() {
-            return false;
+            // Elevated games can accept SC_CLOSE while UIPI denies WM_CLOSE.
+            return true;
         }
         let sys_menu = GetSystemMenu(h, false);
         if sys_menu.is_invalid() {
@@ -230,9 +231,6 @@ pub fn change_window(selected: &WindowRef, close: bool) -> bool {
         if !IsWindowEnabled(hwnd).as_bool() {
             return false;
         }
-        if selected.pid > 0 {
-            let _ = AllowSetForegroundWindow(selected.pid);
-        }
         if can_sys_close(selected.handle) {
             PostMessageW(
                 Some(hwnd),
@@ -250,7 +248,7 @@ pub fn change_window(selected: &WindowRef, close: bool) -> bool {
 /// Exact port of uncommitted `RunningApps.CloseWindowAsync` (blocking helper for worker thread):
 /// 1. Validates identity -> `Stale`
 /// 2. Checks `!IsWindowEnabled` -> `NeedsAttention`
-/// 3. `AllowSetForegroundWindow(pid)`, then `SC_CLOSE` (if `can_sys_close`) else `WM_CLOSE`
+/// 3. Request close without granting foreground activation via `SC_CLOSE` (if `can_sys_close`) else `WM_CLOSE`
 /// 4. Polls 300ms (25ms step); if `SC_CLOSE` swallowed while still enabled & not foreground,
 ///    falls back to `WM_CLOSE` and polls another 250ms.
 pub fn close_window_blocking(selected: &WindowRef) -> CloseOutcome {
@@ -264,11 +262,6 @@ pub fn close_window_blocking(selected: &WindowRef) -> CloseOutcome {
     };
     if !unsafe { IsWindowEnabled(hwnd).as_bool() } {
         return CloseOutcome::NeedsAttention;
-    }
-    if selected.pid > 0 {
-        unsafe {
-            let _ = AllowSetForegroundWindow(selected.pid);
-        }
     }
     let sys_close = can_sys_close(selected.handle);
     let posted = unsafe {

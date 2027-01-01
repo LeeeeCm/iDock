@@ -1377,6 +1377,14 @@ fn run_window_actions_check() -> bool {
     }
 
     unsafe extern "system" fn normal_wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // Elevated games may accept SC_CLOSE but reject direct WM_CLOSE.
+        if msg == WM_CLOSE {
+            return LRESULT(0);
+        }
+        if msg == WM_SYSCOMMAND && (w.0 & 0xFFF0) == 0xF060 {
+            unsafe { let _ = DestroyWindow(hwnd); }
+            return LRESULT(0);
+        }
         unsafe { DefWindowProcW(hwnd, msg, w, l) }
     }
     let cls1 = wide("iDockCloseTestNormal");
@@ -1455,12 +1463,24 @@ fn run_window_actions_check() -> bool {
     let r_fb = idock_win32::windows_api::window_identity(w_fb.0 as isize).unwrap();
     let out_fb = pump_while(r_fb);
 
+    let game = spawn_win(&cls1, false);
+    unsafe {
+        let _ = ShowWindow(game, windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE);
+    }
+    let minimized = idock_win32::windows_api::window_identity(game.0 as isize).unwrap();
+    assert!(minimized.minimized);
+    let out_game = pump_while(minimized);
+    if out_game != CloseOutcome::Closed {
+        unsafe { let _ = DestroyWindow(game); }
+    }
+
     println!(
-        "window-actions: stale={out_stale:?} modal={out_modal:?} wm_close_fallback={out_fb:?}"
+        "window-actions: stale={out_stale:?} modal={out_modal:?} wm_close_fallback={out_fb:?} minimized_sys_close={out_game:?}"
     );
     out_stale == CloseOutcome::Stale
         && out_modal == CloseOutcome::NeedsAttention
         && out_fb == CloseOutcome::Closed
+        && out_game == CloseOutcome::Closed
 }
 
 mod stage_live;

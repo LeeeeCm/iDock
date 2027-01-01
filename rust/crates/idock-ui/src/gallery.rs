@@ -43,6 +43,7 @@ pub enum GalleryHit {
     Backdrop,
     Dismiss,
     AppGroup(usize),
+    CloseAppWindow(usize),
     Card(usize),
     CloseCard(usize),
     ExpandGroup(usize),
@@ -442,6 +443,17 @@ fn render_stage_perspective_card(
 }
 
 impl WindowGalleryState {
+    pub fn close_target(&self, hit: GalleryHit) -> Option<WindowRef> {
+        let card = match hit {
+            GalleryHit::CloseAppWindow(i) if self.mode == GalleryMode::Switch => {
+                self.app_groups.get(i)?.windows.first()?
+            }
+            GalleryHit::CloseCard(i) => self.cards.get(i)?,
+            _ => return None,
+        };
+        Some(card.window.clone())
+    }
+
     pub fn show_header_dismiss(&self) -> bool {
         !matches!(self.mode, GalleryMode::Preview | GalleryMode::Switch | GalleryMode::Stage)
     }
@@ -679,6 +691,15 @@ impl WindowGalleryState {
                 bottom: row_top + (84.0 + icon_sz) * 0.5,
             };
             draw_app_art(dev, rt, ir, &grp.app_name, grp.icon.as_ref())?;
+            let close = GalleryHit::CloseAppWindow(g_idx);
+            if self.hovered == Some(GalleryHit::AppGroup(g_idx)) || self.hovered == Some(close) {
+                let r = D2D_RECT_F {
+                    left: hit_r.right - 24., top: hit_r.top,
+                    right: hit_r.right, bottom: hit_r.top + 24.,
+                };
+                self.hits.push((close, r));
+                draw_floating_close(dev, rt, r, self.hovered == Some(close))?;
+            }
             if grp.windows.len() > 1 {
                 let br = D2D_RECT_F {
                     left: hit_r.right - 22.0,
@@ -719,9 +740,9 @@ impl WindowGalleryState {
             let mut sub_col = pal.ink;
             sub_col.a = ((sub_col.a as f32) * 0.68).round() as u8;
             let sub = if self.show_app_windows {
-                "按 ← → 选择窗口  ·  按 ↑ 收起预览  ·  松开 Alt 切换".into()
+                "↑ ↓ 选择窗口  ·  松开 Alt 切换".into()
             } else if cur.windows.len() > 1 {
-                format!("{} 个窗口  ·  按 ↓ 预览并选择窗口  ·  松开 Alt 切换", cur.windows.len())
+                format!("{} 个窗口  ·  按 ↓ 展开  ·  松开 Alt 切换", cur.windows.len())
             } else if let Some(first) = cur.windows.first() && !first.window.title.is_empty() {
                 first.window.title.clone()
             } else {
@@ -800,11 +821,20 @@ impl WindowGalleryState {
                 } else {
                     &self.cards[i].window.title
                 };
+                let close = GalleryHit::CloseCard(i);
+                let close_r = D2D_RECT_F {
+                    left: card.right - 27., right: card.right - 3.,
+                    top: card.bottom - 26., bottom: card.bottom - 2.,
+                };
+                self.hits.push((close, close_r));
+                let hover = if self.hovered == Some(close) { 1. } else { 0. };
+                widgets::draw_tool_button(dev, rt, close_r, "\u{E711}", 11., FontWeight::Normal,
+                    FontFace::Symbol, pal.ink, pal.hover, None, hover, 6.)?;
                 draw_text_aligned(
                     dev,
                     rt,
                     title,
-                    D2D_RECT_F { left: card.left + 8.0, top: card.bottom - 24.0, right: card.right - 8.0, bottom: card.bottom - 4.0 },
+                    D2D_RECT_F { left: card.left + 8.0, top: card.bottom - 24.0, right: close_r.left - 3.0, bottom: card.bottom - 4.0 },
                     11.5,
                     FontWeight::Normal,
                     pal.ink,
@@ -1180,26 +1210,7 @@ impl WindowGalleryState {
                     left: close_r.left - 4., top: close_r.top - 4.,
                     right: close_r.right + 4., bottom: close_r.bottom + 4.,
                 }));
-                let chv = if self.hovered == Some(GalleryHit::CloseCard(i)) { 1.0 } else { 0.0 };
-                let cbg = Some(if chv > 0.5 {
-                    Rgba::from_argb(0xE8DC_2626)
-                } else {
-                    Rgba::from_argb(0xB520_2227)
-                });
-                widgets::draw_tool_button(
-                    dev,
-                    rt,
-                    close_r,
-                    "\u{E711}",
-                    9.5,
-                    FontWeight::Normal,
-                    FontFace::Symbol,
-                    Rgba::WHITE,
-                    Rgba::from_argb(0x38FF_FFFF),
-                    cbg,
-                    chv,
-                    9.0,
-                )?;
+                draw_floating_close(dev, rt, close_r, self.hovered == Some(GalleryHit::CloseCard(i)))?;
 
                 let label = stage_label(item);
                 let fmt = dev.ui_format(11., FontWeight::Medium)?;
@@ -1412,6 +1423,14 @@ impl WindowGalleryState {
     }
 }
 
+fn draw_floating_close(dev: &GraphicsDevice, rt: &ID2D1RenderTarget, r: D2D_RECT_F, hovered: bool) -> Result<()> {
+    let bg = Rgba::from_argb(if hovered { 0xE8DC_2626 } else { 0xB520_2227 });
+    widgets::draw_tool_button(
+        dev, rt, r, "\u{E711}", 9.5, FontWeight::Normal, FontFace::Symbol, Rgba::WHITE,
+        Rgba::from_argb(0x38FF_FFFF), Some(bg), if hovered { 1. } else { 0. }, 12.,
+    )
+}
+
 fn overview_footer(card: D2D_RECT_F) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
     let cy = card.bottom - 20.;
     let icon = D2D_RECT_F { left: card.left + 4., top: cy - 16., right: card.left + 36., bottom: cy + 16. };
@@ -1459,6 +1478,47 @@ mod tests {
         let (w, h) = st.compute_sheet_size(1920.0, 1080.0);
         assert!(w > 220.0 && w < 420.0, "preview width {w} should tightly fit 1 card");
         assert!(h > 180.0 && h < 340.0, "preview height {h} should tightly fit 1 card");
+    }
+
+    #[test]
+    fn switch_close_hits_stay_separate_from_activation_and_thumbnails() {
+        let dev = GraphicsDevice::new(true).unwrap();
+        let mut st = WindowGalleryState::default();
+        st.mode = GalleryMode::Switch;
+        let card = GalleryCardItem {
+            window: WindowRef {
+                handle: 1, pid: 1, born: 1, monitor: 1, title: "Game".into(),
+                class_name: "Game".into(), minimized: true, maximized: false,
+            },
+            app_name: "Game".into(), icon: None, preview: None,
+        };
+        st.cards.push(card);
+        st.app_groups.push(SwitchAppGroup {
+            app_id: "game".into(), app_name: "Game".into(), icon: None, windows: st.cards.clone(),
+        });
+        for expanded in [false, true] {
+            st.show_app_windows = expanded;
+            st.hovered = Some(GalleryHit::AppGroup(0));
+            let (w,h) = st.compute_sheet_size(1024., 768.);
+            crate::surface::render_offscreen_bgra(&dev, w as u32, h as u32, 96., |rt| {
+                st.render(&dev, rt, w, h, 1024., 768., &DesktopPreferences::default(),
+                    false, false, None, None).unwrap();
+            }).unwrap();
+            let check = |hit| {
+                let r = st.hits.iter().find(|(h,_)| *h == hit).expect("missing hit").1;
+                assert_eq!(st.hit_test((r.left+r.right)/2., (r.top+r.bottom)/2.), hit);
+                r
+            };
+            check(GalleryHit::AppGroup(0));
+            check(GalleryHit::CloseAppWindow(0));
+            assert_eq!(st.close_target(GalleryHit::CloseAppWindow(0)).unwrap().handle, 1);
+            assert!(st.close_target(GalleryHit::AppGroup(0)).is_none());
+            if expanded {
+                check(GalleryHit::Card(0));
+                assert_eq!(st.close_target(GalleryHit::CloseCard(0)).unwrap().handle, 1);
+                assert!(check(GalleryHit::CloseCard(0)).top >= st.thumb_slots[0].1.bottom);
+            }
+        }
     }
 
     #[test]
