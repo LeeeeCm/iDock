@@ -109,6 +109,44 @@ enum IconReq {
     App { key: String, exe_path: Option<String>, app_id: Option<String>, hwnd: isize },
 }
 
+// Windows must handle both halves of an Alt+Tab round trip. The shell can
+// restore elevated fullscreen windows that an ordinary process cannot.
+#[derive(Default)]
+struct FullscreenReturn {
+    source: isize,
+    destination: isize,
+}
+
+impl FullscreenReturn {
+    fn observe(&mut self, active: isize, fullscreen: bool, source_valid: bool) {
+        if fullscreen {
+            self.source = active;
+            self.destination = 0;
+        } else if self.source == 0 || !source_valid
+            || (self.destination != 0 && active != 0 && self.destination != active)
+        {
+            *self = Self::default();
+        } else if active != 0 && active != self.source {
+            self.destination = active;
+        }
+    }
+}
+
+#[test]
+fn fullscreen_round_trip_keeps_native_alt_tab_only_until_another_app() {
+    let mut state = FullscreenReturn::default();
+    state.observe(1, true, false);
+    state.observe(0, false, true);
+    state.observe(2, false, true);
+    state.observe(2, false, true);
+    assert_eq!(state.source, 1);
+    state.observe(3, false, true);
+    assert_eq!(state.source, 0);
+    state.observe(1, true, false);
+    state.observe(2, false, false);
+    assert_eq!(state.source, 0);
+}
+
 // HWNDs are recycled. Keep asynchronous captures tied to the source process lifetime.
 type StageKey = (isize, u32, i64);
 
@@ -524,6 +562,7 @@ struct HostState {
     preview_icon_rect: Option<PixelRect>,
     preview_leave_at: Option<i64>,
     switch_pending_groups: Vec<SwitchAppGroup>,
+    fullscreen_return: FullscreenReturn,
     switch_active: bool,
     rails: Vec<stages::Rail>,
     tray_tracker: TrayMenuTracker,
@@ -939,6 +978,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
         preview_icon_rect: None,
         preview_leave_at: None,
         switch_pending_groups: Vec::new(),
+        fullscreen_return: FullscreenReturn::default(),
         switch_active: false,
         tray_tracker: TrayMenuTracker::default(),
         dock_press: None,
@@ -1216,7 +1256,7 @@ impl HostState {
             .iter()
             .any(|m| m.fullscreen && !self.prefs.allow_in_fullscreen);
         if !any_full_block {
-            if self.prefs.app_switcher {
+            if self.prefs.app_switcher && (self.prefs.allow_in_fullscreen || self.fullscreen_return.source == 0) {
                 mask |= SWITCH_APPS;
             }
             if self.prefs.window_overview {
@@ -3649,7 +3689,10 @@ impl HostState {
     }
 
     fn trigger_flight(&mut self, mon_idx: usize, win: &WindowRef, restore: bool) {
-        if self.opts.reduce_motion {
+        // Avoid a live DWM thumbnail during a fullscreen mode change.
+        if self.opts.reduce_motion || self.monitors.iter().any(|m|
+            m.display.handle == win.monitor && windows_api::fullscreen_or_minimized(win.handle, &m.display)
+        ) {
             return;
         }
         let m = &self.monitors[mon_idx];
@@ -3909,6 +3952,7 @@ impl HostState {
             for w in grp.windows.iter().take(2) {
                 let h = stage_key(&w.window);
                 if !w.window.minimized
+                    && w.window.handle != self.fullscreen_return.source
                     && self.stage_retry_at.get(&h).is_none_or(|t| clock::tick_ms() >= *t)
                     && self.stage_preview_pending.insert(h)
                 {
@@ -4749,10 +4793,11 @@ impl HostState {
                     self.trigger_flight(mon_idx, &selected, true);
                 }
                 self.return_to_application(mon_idx);
+                let returning_fullscreen = self.fullscreen_return.source == selected.handle;
                 let target_disp = self.monitors[mon_idx].display.clone();
                 let all_disps: Vec<Display> = self.monitors.iter().map(|m| m.display.clone()).collect();
                 thread::spawn(move || {
-                    if selected.monitor != target_disp.handle {
+                    if !returning_fullscreen && selected.monitor != target_disp.handle {
                         let _ = windows_api::place_window_on_display(&selected, &target_disp, &all_disps);
                     }
                     let _ = windows_api::activate_window(&selected);
@@ -5371,6 +5416,13 @@ impl HostState {
             self.monitors.iter().map(|m| m.display.geom()).collect();
         let disps: Vec<Display> = self.monitors.iter().map(|m| m.display.clone()).collect();
         let (fronts, obstacles, maximized) = windows_api::local_fronts(&disps);
+        let active = windows_api::front_window();
+        let handle = if active.transient || active.own { 0 } else { active.handle };
+        let full = geoms.iter().any(|g| covers_display(active, g, false));
+        let source = self.fullscreen_return.source;
+        let valid = source != 0 && !full
+            && disps.iter().any(|d| windows_api::fullscreen_or_minimized(source, d));
+        self.fullscreen_return.observe(handle, full && handle != 0, valid);
         if let Some(guard) = &mut self.guard {
             let overlays = disps.iter().zip(&maximized)
                 .filter(|(_, zoomed)| self.prefs.top_bar && self.prefs.hide_menu_on_maximize && **zoomed)

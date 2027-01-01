@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GW_ENABLEDPOPUP, GW_OWNER, GetClassNameW,
     GetForegroundWindow, GetLastActivePopup, GetShellWindow, GetWindow, GetWindowLongW,
     GetWindowPlacement, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, PostMessageW, SC_RESTORE, SW_RESTORE, SW_SHOW,
+    IsWindowVisible, IsZoomed, PostMessageW, SC_RESTORE, SW_RESTORE,
     SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, SetForegroundWindow,
     SetWindowPlacement, ShowWindowAsync, WINDOWPLACEMENT, WINDOWPLACEMENT_FLAGS, WM_SYSCOMMAND,
     WPF_ASYNCWINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_EX_APPWINDOW,
@@ -364,6 +364,21 @@ pub fn focus_target(root: isize, expected_pid: u32) -> isize {
     root
 }
 
+fn lost_activation(original: isize, current: isize, foreground_pid: u32, target_pid: u32) -> bool {
+    current != original
+        && foreground_pid != 0
+        && foreground_pid != std::process::id()
+        && foreground_pid != target_pid
+}
+
+#[test]
+fn slow_restore_waits_for_original_foreground_but_respects_user_switch() {
+    assert!(!lost_activation(100, 100, 42, 50));
+    assert!(!lost_activation(100, 0, 0, 50));
+    assert!(!lost_activation(100, 200, 50, 50));
+    assert!(lost_activation(100, 300, 60, 50));
+}
+
 /// Activates an existing window with UIPI `SC_RESTORE` fallback and 400ms bounded retry.
 pub fn activate_window(selected: &WindowRef) -> ActivateResult {
     let current = window_identity(selected.handle);
@@ -374,7 +389,9 @@ pub fn activate_window(selected: &WindowRef) -> ActivateResult {
     let mut restore_denied = false;
 
     unsafe {
-        if IsIconic(hwnd).as_bool() {
+        let original = GetForegroundWindow();
+        let mut restoring = IsIconic(hwnd).as_bool();
+        if restoring {
             let ok = ShowWindowAsync(hwnd, SW_RESTORE).as_bool();
             if !ok && GetLastError().0 == 5 {
                 restore_denied = true;
@@ -394,7 +411,6 @@ pub fn activate_window(selected: &WindowRef) -> ActivateResult {
         }
         let _ = SetForegroundWindow(focus);
 
-        let own_pid = std::process::id();
         for i in 0..40 {
             thread::sleep(Duration::from_millis(10));
             if !same_window(selected, window_identity(selected.handle).as_ref()) {
@@ -407,15 +423,18 @@ pub fn activate_window(selected: &WindowRef) -> ActivateResult {
                 if fg_pid == selected.pid && !IsIconic(hwnd).as_bool() {
                     return ActivateResult::Active;
                 }
-                if i > 2 && fg_pid != 0 && fg_pid != own_pid && fg_pid != selected.pid {
+                if lost_activation(original.0 as isize, fg.0 as isize, fg_pid, selected.pid) {
                     return ActivateResult::Denied;
                 }
             }
-            if i == 2 || i == 9 {
+            // A slow restore can still be queued after 30 ms. Do not pile
+            // SW_SHOW on top of it or abandon the request before it completes.
+            if IsIconic(hwnd).as_bool() {
+                continue;
+            }
+            if restoring || i == 2 || i == 9 {
+                restoring = false;
                 let f = HWND(focus_target(selected.handle, selected.pid) as *mut c_void);
-                if i == 2 {
-                    let _ = ShowWindowAsync(f, SW_SHOW);
-                }
                 let _ = SetForegroundWindow(f);
             }
         }
@@ -424,6 +443,40 @@ pub fn activate_window(selected: &WindowRef) -> ActivateResult {
         } else {
             ActivateResult::Denied
         }
+    }
+}
+
+fn fullscreen_placement(style: u32, normal: PixelRect, screen: &Display) -> bool {
+    // WINDOWPLACEMENT uses workspace coordinates, even for a minimized
+    // borderless game whose current window rect is the off-screen icon.
+    let b = screen.bounds;
+    let dx = screen.work.left - b.left;
+    let dy = screen.work.top - b.top;
+    style & WS_CAPTION.0 == 0 && (normal == b
+        || normal == PixelRect::new(b.left - dx, b.top - dy, b.right - dx, b.bottom - dy)
+        // The top bar can release its inset while the game is minimized.
+        || normal == PixelRect::new(b.left, b.top - screen.menu_height(), b.right, b.bottom - screen.menu_height()))
+}
+
+pub fn fullscreen_or_minimized(raw: isize, screen: &Display) -> bool {
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        if !IsIconic(hwnd).as_bool() {
+            return still_fullscreen(raw, screen);
+        }
+        let mut wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        GetWindowPlacement(hwnd, &mut wp).is_ok()
+            && fullscreen_placement(
+                GetWindowLongW(hwnd, GWL_STYLE) as u32,
+                displays::rect_to_pixel(wp.rcNormalPosition),
+                screen,
+            )
     }
 }
 
@@ -445,8 +498,7 @@ pub fn place_window_on_display(window: &WindowRef, target: &Display, all_display
     if source.handle == target.handle {
         return true;
     }
-    let front = inspect_front(window.handle);
-    if covers_display(front, &source.geom(), false) {
+    if fullscreen_or_minimized(window.handle, source) {
         return false;
     }
 
@@ -522,6 +574,23 @@ fn maximized_work_area(style: u32, work_fills_monitor: bool) -> bool {
 fn maximized_window(zoomed: bool, style: u32, fills_monitor: impl FnOnce() -> bool) -> bool {
     // Frameless maximized apps respect the work area. Preserve borderless fullscreen.
     zoomed && ((style & WS_CAPTION.0) != 0 || !fills_monitor())
+}
+
+#[test]
+fn fullscreen_restore_uses_workspace_coordinates() {
+    let screen = Display {
+        handle: 1, device: String::new(), primary: true, scale: 1.0,
+        bounds: PixelRect::new(0, 0, 1920, 1080),
+        work: PixelRect::new(0, 31, 1920, 1080),
+    };
+    let game = PixelRect::new(0, -31, 1920, 1049);
+    assert!(fullscreen_placement(0xb6000000, game, &screen));
+    let overlay = Display { work: screen.bounds, ..screen.clone() };
+    assert!(fullscreen_placement(0xb6000000, game, &overlay));
+    assert!(!fullscreen_placement(0x16cf0000, game, &screen));
+    assert!(!fullscreen_placement(0xb6000000, screen.work, &screen));
+    let left = Display { bounds: PixelRect::new(-1920, -80, 0, 1000), ..screen };
+    assert!(fullscreen_placement(0xb6000000, left.bounds, &left));
 }
 
 #[test]

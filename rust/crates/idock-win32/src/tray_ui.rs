@@ -174,6 +174,15 @@ pub fn is_tray_panel_style(cls: &str, style: u32, extended: u32, clipped: bool) 
     (style & POPUP) != 0 && (extended & (TOPMOST | TOOL)) != 0
 }
 
+fn native_anchor(menu: PixelRect, target: PixelRect, work: PixelRect, source_scale: f64, target_scale: f64) -> PixelRect {
+    // USER32 has already measured the rows. Moving #32768 across DPI
+    // boundaries changes the font without remeasuring the menu items.
+    if source_scale != target_scale {
+        return menu;
+    }
+    anchor_tray_popup(menu, target, work, None)
+}
+
 /// Tracks a right-clicked tray app's native `#32768` menu or custom top-level popup window
 /// for 1800ms (with `extend(ms)`), applying DWM rounded corners + dark/light mode and clean anchoring.
 #[derive(Default)]
@@ -292,7 +301,14 @@ impl TrayMenuTracker {
             self.deadline_ms = 0;
             apply_dwm_menu_skin(hwnd, self.dark_mode);
             if let Some(work) = self.work_rect {
-                let dest = anchor_tray_popup(bounds, self.tray_rect, work, None);
+                let displays = Display::all();
+                let Some(source) = displays.iter().find(|d| d.bounds.covers(bounds)) else {
+                    return;
+                };
+                let Some(target) = displays.iter().find(|d| d.work == work) else {
+                    return;
+                };
+                let dest = native_anchor(bounds, self.tray_rect, work, source.scale, target.scale);
                 if dest != bounds {
                     unsafe {
                         let _ = SetWindowPos(
@@ -386,6 +402,16 @@ fn apply_dwm_menu_skin(hwnd: HWND, dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_menu_preserves_measured_dpi() {
+        let menu = PixelRect::new(120, 220, 238, 266);
+        let target = PixelRect::new(-1000, 637, -970, 667);
+        let work = PixelRect::new(-1920, -41, 0, 1000);
+        assert_eq!(native_anchor(menu, target, work, 1.0, 1.25), menu);
+        assert_eq!(native_anchor(menu, target, work, 1.25, 1.0), menu);
+        assert_eq!(native_anchor(menu, target, work, 1.25, 1.25).left, -985);
+    }
 
     #[test]
     fn tray_anchor_keeps_visible_region_on_negative_origin_monitor() {
