@@ -55,11 +55,25 @@ impl BarPanelState {
         }
         found.into_iter().map(|(_, idx)| idx).collect()
     }
+    fn commands(&self)->Vec<commands::Candidate>{
+        commands::candidates(&self.search.text,self.search_tab,self.timer_block)
+    }
+    pub(crate) fn selected_result(&self)->Option<BarHit>{
+        let cmds=self.commands();
+        if let Some(c)=cmds.get(self.search_selected){return Some(BarHit::Command(c.action));}
+        self.search_matches().get(self.search_selected-cmds.len()).copied().map(BarHit::CatalogItem)
+    }
+    pub(crate) fn valid_command(&self,action:SearchAction)->bool{
+        self.commands().iter().any(|c|c.action==action)
+    }
+    pub(crate) fn calculated_value(&self)->Option<String>{
+        commands::answer(&self.search.text)
+    }
     fn search_rows(&self) -> usize {
         ((self.height - 155.) / 46.).floor().max(1.) as usize
     }
     pub fn move_result(&mut self, delta: isize) {
-        let count = self.search_matches().len();
+        let count = self.commands().len()+self.search_matches().len();
         self.search_selected = self
             .search_selected
             .saturating_add_signed(delta)
@@ -108,7 +122,8 @@ impl BarPanelState {
             None,
         )?;
         let results = self.search_matches();
-        let count = results.len();
+        let commands=self.commands();
+        let count = commands.len()+results.len();
         let tab_w = ((width - 76.) / 5.).clamp(38., 62.);
         for (index, title) in TABS.iter().enumerate() {
             let active = self.search_tab == index;
@@ -166,18 +181,18 @@ impl BarPanelState {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
         }
-        for (slot, &idx) in results
-            .iter()
+        for (slot, idx) in (0..count)
             .skip(self.start_scroll)
             .take(rows)
             .enumerate()
         {
             let selected = self.start_scroll + slot == self.search_selected;
+            let hit=if let Some(cmd)=commands.get(idx){BarHit::Command(cmd.action)}else{BarHit::CatalogItem(results[idx-commands.len()])};
             let y = 121. + slot as f32 * 46.;
             self.push_btn(
                 dev,
                 rt,
-                BarHit::CatalogItem(idx),
+                hit,
                 bounds(x, y, width, 44.),
                 "",
                 14.,
@@ -186,8 +201,13 @@ impl BarPanelState {
                 pal,
                 selected.then_some(pal.selection),
             )?;
-            let entry = &self.catalog_items[idx];
-            let icon = bounds(x + 10., y + 8., 28., 28.);
+            let lift = self.hover_motion.amount(hit);
+            let icon = bounds(x + 10. - lift, y + 8. - lift, 28. + lift * 2., 28. + lift * 2.);
+            let (label,kind)=if let Some(cmd)=commands.get(idx){
+                vector_art::draw_idock_mark(rt,icon,pal.ink)?;
+                (cmd.label.as_str(),cmd.kind)
+            } else {
+                let entry=&self.catalog_items[results[idx-commands.len()]];
             if entry.is_folder {
                 vector_art::draw_files_art(&dev.d2d_factory, rt, icon)?;
             } else if let Some(Some(bitmap)) = self.catalog_icons.get(&entry.icon_path) {
@@ -221,10 +241,12 @@ impl BarPanelState {
                 4 => "系统设置",
                 k => TABS[k],
             };
+            (entry.label.as_str(),kind)
+            };
             draw_text_aligned(
                 dev,
                 rt,
-                &entry.label,
+                label,
                 bounds(x + 51., y, width - 148., 44.),
                 14.,
                 if selected {

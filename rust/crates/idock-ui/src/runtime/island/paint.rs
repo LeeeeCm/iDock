@@ -168,7 +168,8 @@ impl Canvas<'_> {
     ) -> Result<()> {
         let focused = self.w.focus == Some(self.hits.len());
         self.hits.push((rect, a));
-        if focused || self.w.hover == Some(a) || selected {
+        let hover = self.w.hover_motion.amount(a);
+        if focused || hover > 0. || selected {
             self.fill(
                 rect,
                 (rect.bottom - rect.top).min(rect.right - rect.left) * 0.5,
@@ -177,7 +178,7 @@ impl Canvas<'_> {
                 } else if selected {
                     TRACK
                 } else {
-                    PAL.hover
+                    Rgba { a: (PAL.hover.a as f32 * hover).round() as u8, ..PAL.hover }
                 },
             )?;
         }
@@ -187,10 +188,10 @@ impl Canvas<'_> {
             size,
             if focused {
                 Rgba::BLACK
-            } else if selected || self.w.hover == Some(a) {
+            } else if selected {
                 PAL.ink
             } else {
-                MUTED
+                MUTED.lerp(PAL.ink, hover)
             },
             false,
         )
@@ -215,10 +216,10 @@ impl Canvas<'_> {
         if enabled {
             let thumb = if seeking {
                 7.
-            } else if focus || self.w.hover == Some(a) {
+            } else if focus {
                 5.
             } else {
-                3.5
+                3.5 + 1.5 * self.w.hover_motion.amount(a)
             };
             self.fill(
                 r(rect.left + x - thumb, y - thumb, thumb * 2., thumb * 2.),
@@ -322,7 +323,8 @@ pub(super) fn draw(
             } else {
                 6.
             };
-        let y = (y + (54. - y) * p) * (1. - blend) + 54. * s * blend;
+        let top = if m.track.is_some() { 54. } else { 84. };
+        let y = (y + (top - y) * p) * (1. - blend) + top * s * blend;
         layer(rt, None, alpha, 1., || {
             c.cover(m, cache, r(x, y, size, size))
         })?;
@@ -532,7 +534,9 @@ impl Canvas<'_> {
                 false,
             )?;
         } else if let Some((text, _)) = &m.hud {
-            let bounds = if w.tab == 0 {
+            let bounds = if w.tab == 3 {
+                r(346., 10., 146., 24.)
+            } else if w.tab == 0 {
                 r(
                     355.,
                     10.,
@@ -568,11 +572,12 @@ impl Canvas<'_> {
                 let clock_bounds = r(375., 50., 200., 130.);
                 let focused = self.w.focus == Some(self.hits.len());
                 self.hits.push((clock_bounds, Action::Tab(2)));
-                if focused || w.hover == Some(Action::Tab(2)) {
+                let hover = w.hover_motion.amount(Action::Tab(2));
+                if focused || hover > 0. {
                     self.fill(
                         clock_bounds,
                         18.,
-                        if focused { PAL.accent } else { PAL.hover },
+                        if focused { PAL.accent } else { Rgba { a: (PAL.hover.a as f32 * hover) as u8, ..PAL.hover } },
                     )?;
                 }
                 self.digits(
@@ -590,85 +595,11 @@ impl Canvas<'_> {
                     if focused { Rgba::BLACK } else { MUTED },
                     false,
                 )?;
-                let track = m.track.as_ref();
-                let title = track
-                    .map(|t| t.title.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(if track.is_some() {
-                        "媒体播放"
-                    } else {
-                        "暂无播放"
-                    });
-                self.label(title, r(113., 59., 230., 25.), 17., PAL.ink, true)?;
-                self.label(
-                    track.map_or("在播放器中开始播放", |t| {
-                        if t.artist.is_empty() {
-                            "系统媒体"
-                        } else {
-                            &t.artist
-                        }
-                    }),
-                    r(113., 85., 230., 21.),
-                    13.,
-                    MUTED,
-                    true,
-                )?;
-                let timeline = track.filter(|t| t.duration > 0);
-                let position = timeline.map_or(0, |t| match w.drag {
-                    Some(Drag::Seek {
-                        revision, position, ..
-                    }) if revision == t.revision => position,
-                    _ => t.position,
-                });
-                let time = |v: i64| format!("{}:{:02}", v / 600_000_000, v / 10_000_000 % 60);
-                self.label(
-                    &timeline.map_or_else(|| "–:––".into(), |_| time(position)),
-                    r(30., 120., 50., 24.),
-                    11.,
-                    MUTED,
-                    false,
-                )?;
-                self.bar(
-                    Action::Seek,
-                    r(86., 120., 206., 24.),
-                    timeline.map_or(0., |t| position as f32 / t.duration as f32),
-                    timeline.is_some_and(|t| t.enabled[3]),
-                )?;
-                self.label(
-                    &timeline.map_or_else(|| "–:––".into(), |t| time(t.duration)),
-                    r(298., 120., 50., 24.),
-                    11.,
-                    MUTED,
-                    false,
-                )?;
-                for (i, (act, s)) in [
-                    (Action::Skip(-10), "\u{ed3c}"),
-                    (Action::Playback(0), "\u{e892}"),
-                    (
-                        Action::Playback(1),
-                        if track.is_some_and(|t| t.playing) {
-                            "\u{e769}"
-                        } else {
-                            "\u{e768}"
-                        },
-                    ),
-                    (Action::Playback(2), "\u{e893}"),
-                    (Action::Skip(30), "\u{ed3d}"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let box_ = r(189. - 24. + (i as f32 - 2.) * 63., 149., 48., 42.);
-                    let enabled = match act {
-                        Action::Playback(k) => track.is_some_and(|t| t.enabled[k]),
-                        _ => timeline.is_some_and(|t| t.enabled[3]),
-                    };
-                    let size = if i == 2 { 23. } else { 17. };
-                    if enabled {
-                        self.button(act, s, box_, false, size)?;
-                    } else {
-                        self.label(s, box_, size, TRACK, false)?;
-                    }
+                if let Some(track) = m.track.as_ref() {
+                    self.playback(track)?;
+                } else {
+                    self.label("暂无播放", r(113., 89., 230., 26.), 17., PAL.ink, true)?;
+                    self.label("在播放器中开始播放", r(113., 117., 230., 22.), 13., MUTED, true)?;
                 }
                 if let Some(s) = m.sound {
                     self.button(
@@ -795,6 +726,76 @@ impl Canvas<'_> {
                 self.calendar(353.)?;
             }
             _ => self.countdown(m)?,
+        }
+        Ok(())
+    }
+    fn playback(&mut self, track: &Track) -> Result<()> {
+        let w = self.w;
+        let title = if track.title.is_empty() { "媒体播放" } else { &track.title };
+        let artist = if track.artist.is_empty() { "系统媒体" } else { &track.artist };
+        self.label(title, r(113., 59., 230., 25.), 17., PAL.ink, true)?;
+        let artist_width=if track.sources>1 {
+            self.button(Action::SwitchSource, &format!("切换 {}/{}",track.source+1,track.sources),
+                r(259.,84.,84.,26.), true,12.)?;
+            140.
+        } else {230.};
+        self.label(artist, r(113., 85., artist_width, 21.), 13., MUTED, true)?;
+        let timeline = Some(track).filter(|t| t.duration > 0);
+        let position = timeline.map_or(0, |t| match w.drag {
+            Some(Drag::Seek {
+                revision, position, ..
+            }) if revision == t.revision => position,
+            _ => t.position,
+        });
+        let time = |v: i64| format!("{}:{:02}", v / 600_000_000, v / 10_000_000 % 60);
+        self.label(
+            &timeline.map_or_else(|| "–:––".into(), |_| time(position)),
+            r(30., 120., 50., 24.),
+            11.,
+            MUTED,
+            false,
+        )?;
+        self.bar(
+            Action::Seek,
+            r(86., 120., 206., 24.),
+            timeline.map_or(0., |t| position as f32 / t.duration as f32),
+            timeline.is_some_and(|t| t.enabled[3]),
+        )?;
+        self.label(
+            &timeline.map_or_else(|| "–:––".into(), |t| time(t.duration)),
+            r(298., 120., 50., 24.),
+            11.,
+            MUTED,
+            false,
+        )?;
+        for (i, (act, s)) in [
+            (Action::Skip(-10), "\u{ed3c}"),
+            (Action::Playback(0), "\u{e892}"),
+            (
+                Action::Playback(1),
+                if track.playing {
+                    "\u{e769}"
+                } else {
+                    "\u{e768}"
+                },
+            ),
+            (Action::Playback(2), "\u{e893}"),
+            (Action::Skip(30), "\u{ed3d}"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let box_ = r(189. - 24. + (i as f32 - 2.) * 63., 149., 48., 42.);
+            let enabled = match act {
+                Action::Playback(k) => track.enabled[k],
+                _ => timeline.is_some_and(|t| t.enabled[3]),
+            };
+            let size = if i == 2 { 23. } else { 17. };
+            if enabled {
+                self.button(act, s, box_, false, size)?;
+            } else {
+                self.label(s, box_, size, TRACK, false)?;
+            }
         }
         Ok(())
     }
@@ -930,8 +931,8 @@ impl Canvas<'_> {
             37.,
             if focus {
                 PAL.accent
-            } else if enabled && self.w.hover == Some(a) {
-                fg
+            } else if enabled {
+                bg.lerp(fg, self.w.hover_motion.amount(a))
             } else {
                 bg
             },
@@ -1011,6 +1012,19 @@ impl Canvas<'_> {
         use super::timer::{LIMITS, MID, ROW};
         let t = &m.timer;
         let finished = t.phase == Phase::Finished;
+        if t.phase == Phase::Setting {
+            for (i, (minutes, label)) in [(5, "5 分钟"), (15, "15 分钟"), (25, "25 分钟")].into_iter().enumerate() {
+                self.button(
+                    Action::Preset(minutes),
+                    label,
+                    r(138. + i as f32 * 68., 9., 60., 26.),
+                    t.duration() == i64::from(minutes) * 60_000,
+                    12.,
+                )?;
+            }
+        } else if t.can_extend() {
+            self.button(Action::AddMinute, "+1 分钟", r(266., 9., 76., 26.), true, 13.)?;
+        }
         if finished {
             self.timer_button(76., Action::Done, true)?;
         } else {
@@ -1026,8 +1040,10 @@ impl Canvas<'_> {
                 for (col, unit) in ["小时", "分钟", "秒"].into_iter().enumerate() {
                     let center = 192. + 112. * col as f32;
                     let a = Action::Wheel(col);
-                    if self.w.focus == Some(self.hits.len()) || self.w.hover == Some(a) {
-                        self.fill(r(center - 55., MID - 23., 110., 46.), 10., TRACK)?;
+                    let hover = if self.w.focus == Some(self.hits.len()) { 1. } else { self.w.hover_motion.amount(a) };
+                    if hover > 0. {
+                        let tint = Rgba { a: (TRACK.a as f32 * hover) as u8, ..TRACK };
+                        self.fill(r(center - 55., MID - 23., 110., 46.), 10., tint)?;
                     }
                     self.hits.push((r(center - 56., 44., 112., 148.), a));
                     for k in -3..=3 {

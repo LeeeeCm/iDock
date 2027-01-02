@@ -5,6 +5,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--glass-compat"] {
+        return if idock_ui::serve_compat_capture().is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    // A legacy binary treats this as a non-replacing probe and cannot report 42.
+    if args == ["--probe", "--check-volatile-preferences"] {
+        return ExitCode::from(42);
+    }
 
     // Early fast-paths: ZERO graphics DLLs loaded (thanks to /DELAYLOAD)!
     if args.first().map(|s| s.as_str()) == Some("--restore-window") {

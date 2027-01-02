@@ -11,8 +11,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WDA_NONE, WINDOW_DISPLAY_AFFINITY,
 };
 
-/// Excludes an iDock HWND from screen capture so `BitBlt` reads real pixels behind it.
+pub fn legacy_capture() -> bool {
+    static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LEGACY.get_or_init(|| std::env::args_os().any(|a| a == "--legacy-capture"))
+}
+
+/// Only the opt-in legacy BitBlt path requires global capture exclusion.
 pub fn exclude_window_from_capture(hwnd: isize) -> bool {
+    if !legacy_capture() { return false; }
     let h = HWND(hwnd as *mut c_void);
     let mut current = 0u32;
     unsafe {

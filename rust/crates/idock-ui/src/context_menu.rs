@@ -19,6 +19,7 @@ pub enum ContextAction {
     MinimizeWindow(isize),
     LaunchItem(String),
     TogglePin(String),
+    UndoUnpin,
     RevealInExplorer(String),
     CloseAllWindows(String),
     OpenSettings,
@@ -32,7 +33,8 @@ pub enum ContextAction {
     ShowDesktop,
     HideTopBar,
     OpenTaskView,
-    OpenTray,
+    OpenCenter,
+    HiddenMenu(crate::menu_bar::MenuBarHit),
     OpenPicker,
     ReloadDesktop,
     Quit,
@@ -78,6 +80,7 @@ impl ContextMenuItem {
 #[derive(Default)]
 pub struct ContextMenuState {
     pub items: Vec<ContextMenuItem>,
+    pub hover_motion: crate::motion_fx::HoverMotion<usize>,
     pub hovered: Option<usize>,
     pub hits: Vec<(usize, D2D_RECT_F)>,
 }
@@ -192,11 +195,7 @@ impl ContextMenuState {
             if item.enabled {
                 self.hits.push((i, r));
             }
-            let hv = if item.enabled && self.hovered == Some(i) {
-                1.0
-            } else {
-                0.0
-            };
+            let hv = if item.enabled { self.hover_motion.amount(i) } else { 0. };
             if hv > 0.0 {
                 widgets::draw_tool_button(
                     dev,

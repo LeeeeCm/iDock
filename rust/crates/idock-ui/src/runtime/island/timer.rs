@@ -15,7 +15,7 @@ pub(super) enum Phase {
 pub(super) struct Countdown {
     pub digits: [i32; 3],
     pub phase: Phase,
-    owner: isize,
+    pub(super) owner: isize,
     last_second: i64,
 }
 impl Default for Countdown {
@@ -29,6 +29,28 @@ impl Default for Countdown {
     }
 }
 impl Countdown {
+    pub fn set_seconds(&mut self,n:u32){
+        let n=n.min(86399) as i32;
+        self.digits=[n/3600,n/60%60,n%60];
+    }
+
+    pub fn can_extend(&self) -> bool {
+        matches!(self.phase, Phase::Running(_) | Phase::Paused(_))
+            && self.duration() + 60_000 < 86_400_000
+    }
+
+    pub fn add_minute(&mut self, now: i64) {
+        if !self.can_extend() {
+            return;
+        }
+        self.phase = match self.phase {
+            Phase::Running(end) if end > now => Phase::Running(end + 60_000),
+            Phase::Paused(left) => Phase::Paused(left + 60_000),
+            _ => return,
+        };
+        self.set_seconds(self.duration() as u32 / 1000 + 60);
+    }
+
     pub fn turn(&mut self, col: usize, steps: i32) {
         if self.phase == Phase::Setting {
             self.digits[col] = (self.digits[col] + steps).rem_euclid(LIMITS[col]);
@@ -285,7 +307,7 @@ impl Island {
                 });
                 if finish {
                     track.position = position;
-                    Some(Command::Seek(position))
+                    Some(Command::Seek(revision,position))
                 } else {
                     None
                 }

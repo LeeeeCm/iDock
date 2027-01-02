@@ -112,6 +112,10 @@ pub struct DesktopPreferences {
     #[serde(default = "default_true")]
     pub top_bar: bool,
     #[serde(default)]
+    pub status_on_left: bool,
+    #[serde(default = "default_true")]
+    pub dock_clock: bool,
+    #[serde(default)]
     pub menu_hide: MenuHiding,
     #[serde(default)]
     pub auto_hide_dock: bool,
@@ -169,6 +173,8 @@ impl Default for DesktopPreferences {
             tone: PanelTone::System,
             edge: DockEdge::Bottom,
             top_bar: true,
+            status_on_left: false,
+            dock_clock: true,
             menu_hide: MenuHiding::FullScreen,
             auto_hide_dock: false,
             hide_menu_on_maximize: false,

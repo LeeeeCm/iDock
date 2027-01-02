@@ -57,6 +57,7 @@ pub(crate) fn compact_width(screen: f32) -> f32 {
 enum Action {
     Tab(usize),
     Close,
+    SwitchSource,
     Playback(usize),
     Seek,
     Skip(i64),
@@ -69,6 +70,8 @@ enum Action {
     Share(usize),
     Page(i32),
     Wheel(usize),
+    Preset(u32),
+    AddMinute,
     Start,
     Pause,
     Resume,
@@ -90,6 +93,34 @@ struct Model {
     minute: u16,
 }
 impl Model {
+    fn stash(&mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        let total = self.files.len() + paths.len();
+        let mut seen = std::collections::HashSet::with_capacity(paths.len());
+        let mut newest = paths.iter().rev().filter(|p| seen.insert(p.as_str()))
+            .cloned().collect::<Vec<_>>();
+        self.files.retain(|p| !seen.contains(p.as_str()));
+        newest.append(&mut self.files);
+        self.files = newest;
+        let repeated = total - self.files.len();
+        let count = self.files.len();
+        self.notify(if repeated == 0 {
+            format!("已暂存 {count} 项")
+        } else {
+            format!("共 {count} 项 · 重复 {repeated} 项已置顶")
+        });
+    }
+
+    fn available_file(&mut self, index: usize) -> Option<&str> {
+        if !std::path::Path::new(self.files.get(index)?).exists() {
+            self.notify("文件不可用，可移出暂存");
+            return None;
+        }
+        Some(&self.files[index])
+    }
+
     fn notify(&mut self, text: impl Into<String>) {
         self.hud = Some((text.into(), clock::tick_ms() + 1900));
     }
@@ -141,10 +172,10 @@ impl Model {
                 }
                 Event::Track(mut t) => {
                     if let (Some(old), Some(next)) = (&mut self.track, &mut t) {
-                        if old.title != next.title || old.artist != next.artist {
+                        if old.revision != next.revision {
                             self.track_hint = now + 2400;
                         }
-                        if old.title == next.title
+                        if old.revision == next.revision && old.title == next.title
                             && old.artist == next.artist
                             && next.cover.is_none()
                         {
@@ -192,6 +223,10 @@ struct Island {
     blocked: bool,
     inside_since: Option<i64>,
     leave: i64,
+    #[cfg(test)]
+    short_canvas: bool,
+    #[cfg(test)]
+    full_until: i64,
     compact: f32,
     target: f32,
     velocity: f32,
@@ -202,6 +237,8 @@ struct Island {
     month: i32,
     hits: Vec<(Rect, Action)>,
     hover: Option<Action>,
+    hover_motion: crate::motion_fx::HoverMotion<Action>,
+    hover_moving: bool,
     focus: Option<usize>,
     contour: Option<paint::Contour>,
     mask: Option<(i32, i32, i32)>,
@@ -229,7 +266,9 @@ impl HostState {
         }
         let mut moving = false;
         let mut meter_visible = false;
+        let mut meter_changed = false;
         if let Ok(peaks) = worker.levels.try_lock() {
+            meter_changed = islands.model.levels != *peaks;
             islands.model.levels = *peaks;
         }
         for (idx, m) in self.monitors.iter().enumerate() {
@@ -265,6 +304,10 @@ impl HostState {
             {
                 w.end_drag();
             }
+            #[cfg(test)]
+            if w.short_canvas && w.full_until > 0 && clock::tick_ms() >= w.full_until {
+                w.dirty = true;
+            }
             w.dirty |= dirty || style != w.style || !w.visible;
             w.reduced = self.opts.reduce_motion;
             if !w.reduced
@@ -273,8 +316,8 @@ impl HostState {
                 && islands.model.hud.is_none()
                 && islands.model.timer.phase == Phase::Setting
             {
-                meter_visible = true;
-                w.dirty = true;
+                meter_visible = !islands.model.sound.is_some_and(|s| s.muted);
+                w.dirty |= meter_visible && meter_changed;
             }
             w.style = style;
             w.target = w.compact_target(&islands.model);
@@ -354,6 +397,10 @@ impl Island {
             blocked: false,
             inside_since: None,
             leave: 0,
+            #[cfg(test)]
+            short_canvas: dev.hardware && std::env::var_os("IDOCK_TEST_SHORT_CANVAS").is_some(),
+            #[cfg(test)]
+            full_until: 0,
             compact: 0.,
             target: 0.,
             velocity: 0.,
@@ -364,6 +411,8 @@ impl Island {
             month: 0,
             hits: vec![],
             hover: None,
+            hover_motion: Default::default(),
+            hover_moving: false,
             focus: None,
             contour: None,
             mask: None,
@@ -408,6 +457,7 @@ impl Island {
     }
     fn moving(&self) -> bool {
         (!matches!(self.drag, Some(Drag::Wheel { .. })) && self.wheels.offset != [0.; 3])
+            || self.hover_moving
             || self.compact != self.target
             || self.velocity != 0.
             || self.progress != if self.open { 1. } else { 0. }
@@ -477,6 +527,7 @@ impl Island {
         let hit = self.hit(x, y);
         if hit != self.hover {
             self.hover = hit;
+            self.hover_moving = true;
             self.dirty = true;
         }
     }
@@ -532,7 +583,18 @@ impl Island {
         let mut hits = vec![];
         let mut surface = self.surface.take().expect("island paint is not reentrant");
         let mut drawn = false;
-        let result = surface.paint_cached(dev, px(WIDTH) as u32, px(HEIGHT) as u32, |rt, cache| {
+        let height = HEIGHT;
+        // Keep the HWND, local x origin, HRGN and hit coordinates fixed. Only
+        // the transparent lower rows of the composition buffer are omitted.
+        #[cfg(test)]
+        let height = if self.short_canvas {
+            let now=clock::tick_ms();
+            if self.open || self.progress!=0. || self.velocity!=0. {
+                self.full_until=now+750;
+            }
+            if now>=self.full_until { self.full_until=0; 36. } else { HEIGHT }
+        } else { height };
+        let result = surface.paint_cached(dev, px(WIDTH) as u32, px(height) as u32, |rt, cache| {
             if self.scale < 1. {
                 unsafe {
                     rt.SetDpi(self.scale * 96., self.scale * 96.);
@@ -554,8 +616,44 @@ fn contains(r: Rect, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 impl Islands {
+    pub(super) fn timer_block(&self,idx:usize)->Option<&'static str>{
+        if self.windows.get(idx).is_none(){
+            Some("请先在偏好设置中开启灵动岛")
+        }else if self.model.timer.phase!=Phase::Setting{
+            Some("请先在灵动岛结束当前倒计时")
+        }else{None}
+    }
+
+    pub(super) fn start_from_search(&mut self,idx:usize,seconds:u32)->bool{
+        if self.timer_block(idx).is_some() || !(1..86400).contains(&seconds) {return false;}
+        let w=&mut self.windows[idx];
+        self.model.timer.set_seconds(seconds);
+        self.model.timer.start(clock::tick_ms(),w.hwnd.0 as isize);
+        w.tab=3;
+        w.wheels=Wheels::default();
+        w.open=true;
+        w.leave=clock::tick_ms()+1800;
+        w.focus=None;
+        for win in &mut self.windows {win.dirty=true;}
+        true
+    }
+    #[cfg(test)]
+    pub(super) fn check_search_timer(&self, idx: usize, fullscreen: bool) {
+        let w = &self.windows[idx];
+        assert!(matches!(self.model.timer.phase, Phase::Running(_)));
+        assert_eq!(self.model.timer.duration(), 1_500_000);
+        assert_eq!(self.model.timer.owner, w.hwnd.0 as isize);
+        assert_eq!(w.tab, 3);
+        assert_eq!(w.visible && w.open, !fullscreen);
+        eprintln!("timer monitor={idx} fullscreen={fullscreen} visible={} open={}", w.visible, w.open);
+    }
+
     pub(super) fn expanded(&self) -> bool {
         self.windows.iter().any(|w| w.visible && w.open)
+    }
+
+    pub(super) fn expanded_on(&self, idx: usize) -> bool {
+        self.windows.get(idx).is_some_and(|w| w.visible && (w.open || w.progress > 0.))
     }
 
     pub(super) fn dismiss_outside(&mut self, x: i32, y: i32) -> bool {
@@ -589,6 +687,11 @@ impl Islands {
     pub(super) fn take_drag(&mut self) -> Option<String> {
         self.drag.take()
     }
+    pub(super) fn pause_polling(&self, paused: bool) {
+        if let Some(worker)=&self.worker {
+            let _=worker.tx.send(Command::PausePolling(paused));
+        }
+    }
     pub(super) fn close(&mut self) {
         if let Some(power) = self.power.take() {
             unsafe {
@@ -615,6 +718,7 @@ impl Islands {
         let mut active = false;
         for w in &mut self.windows {
             if w.visible && (w.moving() || w.dirty) {
+                w.hover_moving = w.hover_motion.step(w.hover, dt, reduced);
                 if !matches!(w.drag, Some(Drag::Wheel { .. })) {
                     w.wheels.settle(dt as f32, reduced);
                 }
@@ -725,11 +829,7 @@ impl Islands {
                 } else {
                     w.drag_from = None;
                 }
-                for path in paths {
-                    if !m.files.contains(&path) {
-                        m.files.insert(0, path);
-                    }
-                }
+                m.stash(paths);
                 w.tab = 1;
                 w.open = true;
                 w.page = 0;
@@ -780,7 +880,7 @@ impl Islands {
                     unsafe {
                         let _ = ReleaseCapture();
                     }
-                    self.drag = m.files.get(i).cloned();
+                    self.drag = m.available_file(i).map(str::to_owned);
                 }
                 None
             }
@@ -867,10 +967,18 @@ impl Islands {
                     w.tab = t;
                     w.page = 0;
                 }
-                Action::Playback(i) => send([Command::Prev, Command::Toggle, Command::Next][i]),
+                Action::SwitchSource => {
+                    if let Some(t)=&m.track && t.sources>1 {
+                        w.end_drag();
+                        send(Command::Switch(t.revision));
+                    }
+                }
+                Action::Playback(i) => {
+                    if let Some(t)=&m.track {send(Command::Playback(t.revision,i));}
+                }
                 Action::Skip(seconds) => {
                     if let Some(t) = &m.track {
-                        send(Command::Seek(
+                        send(Command::Seek(t.revision,
                             (t.position + seconds * 10_000_000).clamp(0, t.duration),
                         ));
                     }
@@ -879,7 +987,7 @@ impl Islands {
                     if msg == WM_KEYDOWN
                         && let Some(t) = &m.track
                     {
-                        send(Command::Seek((t.position + 100_000_000).min(t.duration)));
+                        send(Command::Seek(t.revision,(t.position + 100_000_000).min(t.duration)));
                     }
                 }
                 Action::Mute => {
@@ -903,21 +1011,21 @@ impl Islands {
                 }
                 Action::Page(i) => w.page = w.page.saturating_add_signed(i as isize),
                 Action::Reveal(i) => {
-                    if let Some(path) = m.files.get(i) {
+                    if let Some(path) = m.available_file(i) {
                         shell_commands::reveal_in_explorer(path);
                     }
                 }
                 Action::Share(i) => {
-                    if let Some(path) = m.files.get(i) {
+                    if let Some(path) = m.available_file(i) {
                         w.share = None;
-                        match share::Share::show(hwnd, path.clone()) {
+                        match share::Share::show(hwnd, path.to_owned()) {
                             Ok(share) => w.share = Some(share),
                             Err(_) => m.notify("无法打开系统共享"),
                         }
                     }
                 }
                 Action::Copy(i) => {
-                    if let Some(path) = m.files.get(i) {
+                    if let Some(path) = m.available_file(i) {
                         let ok = copy_file(hwnd, path);
                         m.notify(if ok {
                             "已复制文件"
@@ -933,6 +1041,13 @@ impl Islands {
                     }
                 }
                 Action::Wheel(col) => w.wheels.turn(&mut m.timer, col, 1, w.reduced),
+                Action::Preset(minutes) => {
+                    if m.timer.phase == Phase::Setting {
+                        m.timer.set_seconds(minutes * 60);
+                        w.wheels = Wheels::default();
+                    }
+                }
+                Action::AddMinute => m.timer.add_minute(clock::tick_ms()),
                 Action::Start | Action::Restart => {
                     m.timer.start(clock::tick_ms(), hwnd.0 as isize);
                     w.wheels = Wheels::default();
@@ -1013,3 +1128,10 @@ fn copy_file(hwnd: HWND, path: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl Islands {
+    pub(super) fn surfaces(&self) -> impl Iterator<Item=&TransparentSurface> {
+        self.windows.iter().filter_map(|w|w.surface.as_ref())
+    }
+}

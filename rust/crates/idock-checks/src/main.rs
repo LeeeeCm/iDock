@@ -509,6 +509,18 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
 
     // 1. Composite Panels Showcase (1280x640): Settings + Calendar (2026-05 holiday) + ContextMenu
     let w = 1280u32;
+    for left in [true, false] {
+        let pixels = render_offscreen_bgra(&dev, w, 31, 96., |rt| {
+            let mut bar = MenuBarState::default();
+            bar.prefs.status_on_left = left;
+            bar.battery_percent = Some(92);
+            bar.dark_ink = Some(false);
+            unsafe { rt.Clear(Some(&d2d_color(Rgba::new(41, 56, 78, 255)))) };
+            bar.render(&dev, rt, w as f32, None).unwrap();
+        }).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let name = if left { "status-left.png" } else { "status-right.png" };
+        bgra_to_rgba_png(&out_dir.join(name), w, 31, &pixels)?;
+    }
     let h = 640u32;
     let mut bg = vec![0u32; (w * h) as usize];
     for y in 0..h as usize {
@@ -567,6 +579,7 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
 
         // Settings panel at (20, 16)
         let mut settings = SettingsPanelState::default();
+        settings.section = idock_ui::panels::SettingsSection::Details;
         let (spix, slum) = sample_box(36, 32, SettingsPanelState::WIDTH as usize, SettingsPanelState::HEIGHT as usize, 18, 10);
         let sbmp = upload_glass_bitmap(rt, SettingsPanelState::WIDTH as u32, SettingsPanelState::HEIGHT as u32, &spix).ok();
         let sdark = Some(idock_glass::contrast::panel_uses_dark_ink(false, slum, None));
@@ -618,12 +631,13 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
         // ContextMenu glass popup below Calendar at (490, 472)
         let mut ctx = ContextMenuState::default();
         ctx.items = vec![
-            ContextMenuItem::command("打开新窗口", ContextAction::LaunchItem("Files".into())),
+            ContextMenuItem::command("撤销取消固定", ContextAction::UndoUnpin),
             ContextMenuItem::command("固定到 Dock", ContextAction::TogglePin("Files".into())),
             ContextMenuItem::separator(),
             ContextMenuItem::command("iDock 设置", ContextAction::OpenSettings),
         ];
         ctx.hovered = Some(0);
+        ctx.hover_motion.step(ctx.hovered, 0., true);
         let (mw, mh) = ctx.compute_size(&dev);
         let (mpix, mlum) = sample_box(502, 484, (mw - 24.0).max(40.0) as usize, (mh - 24.0).max(40.0) as usize, 12, 10);
         let mbmp = upload_glass_bitmap(rt, (mw - 24.0).max(40.0) as u32, (mh - 24.0).max(40.0) as u32, &mpix).ok();
@@ -766,10 +780,10 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
                         id: id.into(),
                         display_name: name.into(),
                         kind: idock_core::controls::DockItemKind::Application,
-                        is_pinned: true,
+                        is_pinned: id != "Notes",
                         running,
                         active,
-                        is_recent: false,
+                        is_recent: id == "Notes",
                         icon: None,
                         activity: idock_core::layout::Activity::default(),
                     });
@@ -902,7 +916,7 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
         bgra_to_rgba_png(&out_dir.join("wifi-panel.png"), ww, wh, &w_bgra)?;
     }
 
-    // 5. macOS Alt+Tab App Switcher HUD + Overview + 3D Stage Manager with REAL local Windows app icons!
+    // 5. macOS Alt+Tab App Switcher HUD + Overview + Stage Manager with REAL local Windows app icons!
     let scanned_for_icons = idock_win32::programs::scan_installed_programs();
     let real_icons: Vec<Option<idock_win32::shell_artwork::IconBitmap>> = {
         let mut list = Vec::new();
@@ -958,7 +972,7 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
                 bgra[i + 3] = 255;
             }
         }
-        idock_win32::shell_artwork::IconBitmap { width: pw, height: ph, bgra }
+        idock_win32::shell_artwork::IconBitmap { width: pw, height: ph, bgra: bgra.into() }
     };
 
     let make_sample_groups = || -> Vec<SwitchAppGroup> {
@@ -1147,7 +1161,7 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
         bgra_to_rgba_png(&out_dir.join("overview-macos.png"), ow, oh, &o_bgra)?;
     }
 
-    // 7. Authentic macOS 3D-Tilted Stage Manager Showcase (420x720) comparing directly to uploaded macOS ref!
+    // 7. Flat Stage Manager previews with one focused app.
     {
         let stw = 420u32;
         let sth = 720u32;
@@ -1186,6 +1200,9 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
             stg.cards = groups.iter().filter_map(|g| g.windows.first().cloned()).take(4).collect();
             stg.app_groups = groups;
             stg.hovered = Some(GalleryHit::Card(1));
+            for _ in 0..30 {
+                if !stg.step_stage_focus(0.016, false) { break; }
+            }
             let (sw_dip, sh_dip) = stg.compute_sheet_size(1920.0, 1040.0);
             unsafe { rt.SetTransform(&Matrix3x2::translation(12.0, ((sth as f32) - sh_dip) * 0.5)); }
             let _ = stg.render(&dev, rt, sw_dip, sh_dip, 1920.0, 1040.0, &prefs, true, false, None, None);
@@ -1215,6 +1232,10 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
             }
             let mut picker = idock_ui::panels::DesktopPickerState::default();
             picker.desktop_tab = false;
+            picker.hovered = Some(idock_ui::panels::PickerHit::Tile(3));
+            for _ in 0..32 {
+                picker.hover_motion.step(picker.hovered, 1. / 120., false);
+            }
             picker.app_items = scanned_for_icons
                 .iter()
                 .take(14)
@@ -1237,6 +1258,47 @@ fn render_ui_scenes(out_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+fn memory_breakdown(stage: &str) {
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+    let mut address = 0usize;
+    let mut private = 0usize;
+    let mut mapped = 0usize;
+    let mut image = 0usize;
+    let mut large = 0usize;
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    while unsafe {
+        VirtualQuery(Some(address as *const _), &mut info, std::mem::size_of_val(&info))
+    } != 0 {
+        if info.State == MEM_COMMIT {
+            match info.Type {
+                MEM_PRIVATE => {
+                    private += info.RegionSize;
+                    if info.RegionSize >= 1024 * 1024 {
+                        large += info.RegionSize;
+                    }
+                }
+                MEM_MAPPED => mapped += info.RegionSize,
+                MEM_IMAGE => image += info.RegionSize,
+                _ => {}
+            }
+        }
+        let Some(next) = (info.BaseAddress as usize).checked_add(info.RegionSize) else {
+            break;
+        };
+        if next <= address {
+            break;
+        }
+        address = next;
+    }
+    let mib = |n: usize| n as f64 / 1048576.;
+    println!(
+        "{stage}: usage={:.2} private={:.2} large_private={:.2} mapped={:.2} image={:.2} MiB",
+        current_private_mib(), mib(private), mib(large), mib(mapped), mib(image)
+    );
+}
+
 fn current_private_mib() -> f64 {
     let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
     pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
@@ -1251,14 +1313,14 @@ fn current_private_mib() -> f64 {
     if ok {
         pmc.PrivateUsage as f64 / (1024.0 * 1024.0)
     } else {
-        0.0
+        panic!("GetProcessMemoryInfo failed")
     }
 }
 
-/// Repeatedly opens, paints, and closes popup surfaces (Settings, BarPanel, Gallery, ContextMenu)
-/// across 12 cycles in hardware DirectComposition (or `--low-memory`) mode, verifying that
+/// Repeatedly opens, paints, and closes popup surfaces (Settings, BarPanel, Gallery)
+/// across repeated cycles in hardware DirectComposition (or `--low-memory`) mode, verifying that
 /// `release_graphics()` reclaims DXGI SwapChains + D2D bitmaps back near idle baseline!
-fn run_panel_lab(low_memory: bool) -> bool {
+fn run_panel_lab(low_memory: bool, cycles: usize) -> bool {
     let Ok(dev) = GraphicsDevice::new(low_memory) else {
         eprintln!("FAIL: GraphicsDevice::new failed");
         return false;
@@ -1307,54 +1369,76 @@ fn run_panel_lab(low_memory: bool) -> bool {
 
     // Warmup 1 full cycle across all 3 panels (Settings, Calendar, Gallery) so one-time
     // DWrite CJK font face caches & WARP tile pools initialize before measuring 12-cycle retention.
+    let trace = std::env::args().any(|a| a == "--memory-breakdown");
+    let hardware = dev.hardware;
     let cold_before = current_private_mib();
-    unsafe { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
-    let _ = surface.paint(&dev, 440, 608, |rt| {
-        let _ = settings.render(&dev, rt, &prefs, false, false, Some(false), None);
-    });
-    let _ = surface.paint(&dev, 338, 440, |rt| {
-        let _ = bar.render(&dev, rt, &prefs, false, false, Some(false), None);
-    });
-    let _ = surface.paint(&dev, 1280, 720, |rt| {
-        let _ = gal.render(&dev, rt, 1280.0, 720.0, 1920.0, 1040.0, &prefs, false, false, None, None);
-    });
-    surface.release_graphics();
-    unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-
-    let baseline = current_private_mib();
-    let mut peak = baseline;
-    let mut c1_after = baseline;
-
-    for cycle in 0..12 {
+    let mut timings = Vec::with_capacity(cycles);
+    let mut retained = Vec::with_capacity(cycles);
+    let started = std::time::Instant::now();
+    let mut baseline = 0.0;
+    let mut peak: f64 = 0.0;
+    for cycle in 0..=cycles {
+        let start = std::time::Instant::now();
         unsafe { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
-        let _ = surface.paint(&dev, 440, 608, |rt| {
-            let _ = settings.render(&dev, rt, &prefs, false, false, Some(false), None);
-        });
-        let _ = surface.paint(&dev, 338, 440, |rt| {
-            let _ = bar.render(&dev, rt, &prefs, false, false, Some(false), None);
-        });
-        let _ = surface.paint(&dev, 1280, 720, |rt| {
-            let _ = gal.render(&dev, rt, 1280.0, 720.0, 1920.0, 1040.0, &prefs, false, false, None, None);
-        });
+        macro_rules! paint {
+            ($w:expr, $h:expr, $rt:ident, $body:expr) => {
+                let mut result = Ok(());
+                if let Err(err) = surface.paint(&dev, $w, $h, |$rt| result = $body).and(result) {
+                    eprintln!("FAIL: cycle={cycle} {}x{}: {err}", $w, $h);
+                    return false;
+                }
+            };
+        }
+        paint!(440, 608, rt, settings.render(&dev, rt, &prefs, false, false, Some(false), None));
+        paint!(338, 440, rt, bar.render(&dev, rt, &prefs, false, false, Some(false), None));
+        paint!(1280, 720, rt, gal.render(&dev, rt, 1280.0, 720.0, 1920.0, 1040.0, &prefs, false, false, None, None));
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
         peak = peak.max(current_private_mib());
         surface.release_graphics();
         unsafe { let _ = ShowWindow(hwnd, SW_HIDE); }
         if cycle == 0 {
-            c1_after = current_private_mib();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            baseline = current_private_mib();
+            if trace {
+                memory_breakdown("warmup");
+            }
+        } else {
+            timings.push(elapsed);
+            retained.push(current_private_mib());
         }
     }
-
+    let c1_after = retained[0];
+    let summarize = |name: &str, values: &mut [f64]| {
+        values.sort_by(f64::total_cmp);
+        let median = (values[(cycles - 1) / 2] + values[cycles / 2]) / 2.0;
+        println!("{name}: min={:.2} median={median:.2} p95={:.2} max={:.2}",
+            values[0], values[(cycles * 95).div_ceil(100) - 1], values[cycles - 1]);
+    };
+    println!("cycles={cycles}/{cycles} errors=0 elapsed_ms={} retained_mib={retained:.2?}", started.elapsed().as_millis());
+    summarize("three_paints_ms", &mut timings);
+    summarize("post_release_mib", &mut retained);
     std::thread::sleep(std::time::Duration::from_millis(500));
     let after = current_private_mib();
+    if trace {
+        memory_breakdown("closed_500ms");
+    }
     unsafe { let _ = DestroyWindow(hwnd); }
+    if trace {
+        memory_breakdown("destroy_window");
+        drop((gal, bar, settings, surface));
+        memory_breakdown("drop_panels");
+        drop(dev);
+        memory_breakdown("drop_device");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        memory_breakdown("idle_2s");
+    }
     let glass_bytes = idock_glass::buffers::bytes_in_use();
     let delta = after - baseline;
     println!(
-        "panel-lab (hardware={}): cold={cold_before:.2}MiB baseline={baseline:.2}MiB c1={c1_after:.2}MiB peak={peak:.2}MiB after_close={after:.2}MiB 12_cycle_delta={delta:+.2}MiB glass_bytes={glass_bytes}",
-        dev.hardware
+        "panel-lab (hardware={}): cold={cold_before:.2}MiB baseline={baseline:.2}MiB c1={c1_after:.2}MiB peak={peak:.2}MiB after_close={after:.2}MiB {cycles}_cycle_delta={delta:+.2}MiB glass_bytes={glass_bytes}",
+        hardware
     );
-    delta <= 6.0 && glass_bytes == 0
+    delta <= (if cycles == 100 { 5.0 } else { 6.0 }) && glass_bytes == 0
 }
 
 /// Regression check for uncommitted `CloseWindowAsync` semantics:
@@ -1535,7 +1619,7 @@ fn main() -> ExitCode {
             }
         }
         Some("--render-refraction") => {
-            let out = Path::new(r"f:\PROJECT001\iDock\.artifacts\rust-render\refraction.png");
+            let out = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../.artifacts/rust-render/refraction.png"));
             match render_refraction_preview(out) {
                 Ok(()) => {
                     println!("rendered {}", out.display());
@@ -1548,7 +1632,7 @@ fn main() -> ExitCode {
             }
         }
         Some("--render-materials") => {
-            let out = Path::new(r"f:\PROJECT001\iDock\.artifacts\rust-render\materials.png");
+            let out = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../.artifacts/rust-render/materials.png"));
             match render_materials_comparison(out) {
                 Ok(()) => {
                     println!("rendered {}", out.display());
@@ -1561,7 +1645,7 @@ fn main() -> ExitCode {
             }
         }
         Some("--render-scene") => {
-            let dir = Path::new(r"f:\PROJECT001\iDock\.artifacts\rust-render");
+            let dir = args.get(1).map(Path::new).unwrap_or_else(|| Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../.artifacts/rust-render")));
             match render_ui_scenes(dir) {
                 Ok(()) => {
                     println!("rendered panels-scene.png and gallery-preview.png in {}", dir.display());
@@ -1575,7 +1659,7 @@ fn main() -> ExitCode {
         }
         Some("--panel-lab") => {
             let low_mem = args.iter().any(|a| a == "--low-memory");
-            if run_panel_lab(low_mem) {
+            if run_panel_lab(low_mem, if args.iter().any(|a| a == "--stress") { 100 } else { 12 }) {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE

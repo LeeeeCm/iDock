@@ -17,6 +17,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows_core::PCWSTR;
 
+#[test]
+fn cloned_window_previews_share_the_pixel_allocation() {
+    let icon = IconBitmap {
+        width: 240,
+        height: 176,
+        bgra: vec![0; 240 * 176 * 4].into(),
+    };
+    let copies = vec![icon.clone(); 8];
+    assert!(copies.iter().all(|copy| copy.bgra.as_ptr() == icon.bgra.as_ptr()));
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn PrintWindow(hwnd: HWND, hdcblt: HDC, nflags: u32) -> i32;
@@ -30,7 +41,7 @@ pub struct IconBitmap {
     pub width: u32,
     pub height: u32,
     /// Premultiplied BGRA bytes (`width * height * 4`).
-    pub bgra: Vec<u8>,
+    pub bgra: std::sync::Arc<Vec<u8>>,
 }
 
 /// Loads high-DPI Shell artwork via `IShellItemImageFactory` matching `ShellArtwork.cs`
@@ -133,7 +144,7 @@ fn hbitmap_to_bgra(hbm: HBITMAP) -> Option<IconBitmap> {
     Some(IconBitmap {
         width: w,
         height: h,
-        bgra,
+        bgra: bgra.into(),
     })
 }
 
@@ -153,7 +164,7 @@ pub fn hicon_to_bgra(hicon: HICON) -> Option<IconBitmap> {
             if let Some(mask) = hbitmap_to_bgra(info.hbmMask)
                 && mask.bgra.len() == bmp.bgra.len()
             {
-                for (px, mp) in bmp.bgra.chunks_exact_mut(4).zip(mask.bgra.chunks_exact(4)) {
+                for (px, mp) in std::sync::Arc::make_mut(&mut bmp.bgra).chunks_exact_mut(4).zip(mask.bgra.chunks_exact(4)) {
                     px[3] = if mp[0] == 0 { 255 } else { 0 };
                 }
             }
@@ -379,7 +390,7 @@ pub fn capture_window_preview(hwnd: isize, max_w: u32, max_h: u32) -> Option<Ico
                 Some(IconBitmap {
                     width: dw,
                     height: dh,
-                    bgra: dst,
+                    bgra: dst.into(),
                 })
             }
         } else {
@@ -444,7 +455,7 @@ fn normalize_alpha(bmp: &mut IconBitmap) {
                     if x < 2 || x >= w - 2 || y < 2 || y >= h - 2 {
                         let i = (y * w + x) * 4;
                         if bmp.bgra[i + 3] <= 64 {
-                            bmp.bgra[i..i + 4].fill(0);
+                            std::sync::Arc::make_mut(&mut bmp.bgra)[i..i + 4].fill(0);
                         }
                     }
                 }
@@ -453,7 +464,7 @@ fn normalize_alpha(bmp: &mut IconBitmap) {
     }
 
     // Ensure valid premultiplied PBGRA32 (`c <= a`).
-    for px in bmp.bgra.chunks_exact_mut(4) {
+    for px in std::sync::Arc::make_mut(&mut bmp.bgra).chunks_exact_mut(4) {
         let a = px[3] as u32;
         if (px[0] as u32) > a || (px[1] as u32) > a || (px[2] as u32) > a {
             px[0] = ((px[0] as u32 * a + 127) / 255) as u8;

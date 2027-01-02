@@ -5,6 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
@@ -14,6 +15,8 @@ use windows_core::Result;
 #[derive(Default)]
 pub(super) struct Track {
     pub revision: u64,
+    pub sources: usize,
+    pub source: usize,
     pub title: String,
     pub artist: String,
     pub playing: bool,
@@ -24,10 +27,10 @@ pub(super) struct Track {
 }
 #[derive(Clone, Copy)]
 pub(super) enum Command {
-    Prev,
-    Toggle,
-    Next,
-    Seek(i64),
+    Playback(u64, usize),
+    Seek(u64, i64),
+    Switch(u64),
+    PausePolling(bool),
     Level(u8),
     Mute(bool),
 }
@@ -60,17 +63,40 @@ impl Worker {
             let mut last_volume = last;
             let mut refresh_meter = last;
             let mut revision = 0;
+            let mut selected = None;
+            let mut displayed = None;
+            let mut paused = false;
             loop {
+                if paused {
+                    meter = None;
+                    match commands.recv() {
+                        Ok(Command::PausePolling(false)) => {
+                            paused = false;
+                            last = Instant::now() - Duration::from_secs(2);
+                        }
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                    continue;
+                }
                 if last.elapsed() >= Duration::from_secs(1) {
                     last = Instant::now();
                     if manager.is_none() {
                         manager = Manager::RequestAsync().and_then(|op| op.get()).ok();
                     }
-                    let current = manager
-                        .as_ref()
-                        .and_then(|m| read(m, &mut previous, &mut revision).ok());
+                    let current = manager.as_ref().and_then(|m| {
+                        read(
+                            m,
+                            &mut selected,
+                            &mut previous,
+                            &mut revision,
+                            &mut displayed,
+                        )
+                        .ok()
+                    });
                     if current.is_none() {
                         previous = None;
+                        displayed = None;
                     }
                     if events.send(Event::Track(current)).is_err() {
                         break;
@@ -106,10 +132,23 @@ impl Worker {
                 let (level, mute) = match cmd {
                     Some(Command::Level(v)) => (Some(v), None),
                     Some(Command::Mute(v)) => (None, Some(v)),
+                    Some(Command::PausePolling(value)) => {
+                        paused = value;
+                        continue;
+                    }
+                    Some(Command::Switch(id)) => {
+                        if id == revision
+                            && let (Some(m), Some((app, _, _))) = (&manager, &previous)
+                        {
+                            selected = next_source(&sources(m), app);
+                            last = Instant::now() - Duration::from_secs(2);
+                        }
+                        continue;
+                    }
                     Some(c) => {
-                        if !manager
+                        if !displayed
                             .as_ref()
-                            .is_some_and(|m| control(m, c).unwrap_or(false))
+                            .is_some_and(|s| control(s, revision, c).unwrap_or(false))
                         {
                             let _ = events.send(Event::Error);
                         }
@@ -137,6 +176,7 @@ impl Worker {
                 }
             }
             drop(meter);
+            drop(displayed);
             drop(manager);
             if initialized {
                 unsafe { RoUninitialize() }
@@ -150,33 +190,69 @@ impl Worker {
         }
     }
 }
-fn control(m: &Manager, c: Command) -> Result<bool> {
-    let s = m.GetCurrentSession()?;
+fn sources(manager: &Manager) -> Vec<(String, Session)> {
+    let mut apps = Vec::new();
+    if let Ok(sessions) = manager.GetSessions() {
+        for session in sessions {
+            if let Ok(id) = session.SourceAppUserModelId() {
+                let id = id.to_string_lossy();
+                if !id.is_empty() && !apps.iter().any(|(app, _)| app == &id) {
+                    apps.push((id, session));
+                }
+            }
+        }
+    }
+    apps
+}
+
+fn next_source<T>(apps: &[(String, T)], current: &str) -> Option<String> {
+    let i = apps.iter().position(|(id, _)| id == current)?;
+    (apps.len() > 1).then(|| apps[(i + 1) % apps.len()].0.clone())
+}
+
+#[test]
+fn source_switch_wraps_and_disappearing_apps_return_to_system() {
+    let apps = [("A".into(), ()), ("B".into(), ())];
+    assert_eq!(next_source(&apps, "B").as_deref(), Some("A"));
+    assert_eq!(next_source(&apps, "A").as_deref(), Some("B"));
+    assert_eq!(next_source(&apps, "C"), None);
+    assert_eq!(next_source(&apps[..1], "A"), None);
+}
+
+fn control(s: &Session, revision: u64, c: Command) -> Result<bool> {
     match c {
-        Command::Prev => s.TrySkipPreviousAsync()?,
-        Command::Toggle => s.TryTogglePlayPauseAsync()?,
-        Command::Next => s.TrySkipNextAsync()?,
-        Command::Seek(t) => s.TryChangePlaybackPositionAsync(t)?,
+        Command::Playback(id, 0) if id == revision => s.TrySkipPreviousAsync()?,
+        Command::Playback(id, 1) if id == revision => s.TryTogglePlayPauseAsync()?,
+        Command::Playback(id, 2) if id == revision => s.TrySkipNextAsync()?,
+        Command::Seek(id, t) if id == revision => s.TryChangePlaybackPositionAsync(t)?,
         _ => return Ok(false),
     }
     .get()
 }
+
 fn read(
     m: &Manager,
+    selected: &mut Option<String>,
     previous: &mut Option<(String, String, String)>,
     revision: &mut u64,
+    displayed: &mut Option<Session>,
 ) -> Result<Track> {
-    let s = m.GetCurrentSession()?;
+    let apps = sources(m);
+    let s = match apps.iter().find(|(app, _)| Some(app) == selected.as_ref()) {
+        Some((_, session)) => session.clone(),
+        None => {
+            *selected = None;
+            m.GetCurrentSession()?
+        }
+    };
+    let app = s.SourceAppUserModelId()?.to_string_lossy();
+    let source = apps.iter().position(|(id, _)| id == &app);
     let info = s.GetPlaybackInfo()?;
     let controls = info.Controls()?;
     let props = s.TryGetMediaPropertiesAsync()?.get()?;
     let title = props.Title()?.to_string_lossy();
     let artist = props.Artist()?.to_string_lossy();
-    let key = (
-        s.SourceAppUserModelId()?.to_string_lossy(),
-        title.clone(),
-        artist.clone(),
-    );
+    let key = (app, title.clone(), artist.clone());
     let mut cover = None;
     if previous.as_ref() != Some(&key) {
         *previous = Some(key);
@@ -188,6 +264,8 @@ fn read(
             .map(|b| (*revision, b));
     }
     let mut t = Track {
+        sources: if source.is_some() { apps.len() } else { 0 },
+        source: source.unwrap_or(0),
         revision: *revision,
         title,
         artist,
@@ -205,6 +283,7 @@ fn read(
         t.duration = line.EndTime()?.Duration.max(0);
         t.position = line.Position()?.Duration.clamp(0, t.duration);
     }
+    *displayed = Some(s);
     Ok(t)
 }
 fn thumbnail(
@@ -236,6 +315,6 @@ fn thumbnail(
     Ok(IconBitmap {
         width: 128,
         height: 128,
-        bgra: bytes.to_vec(),
+        bgra: bytes.to_vec().into(),
     })
 }

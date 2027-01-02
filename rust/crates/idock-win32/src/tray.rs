@@ -1429,7 +1429,7 @@ fn decode_png_to_icon_bitmap(bytes: &[u8]) -> Option<IconBitmap> {
         }
         _ => return None,
     }
-    Some(IconBitmap { width: w, height: h, bgra })
+    Some(IconBitmap { width: w, height: h, bgra: bgra.into() })
 }
 
 fn best_tray_meta<'a>(meta: &'a [RegTrayMeta], label: &str) -> Option<&'a RegTrayMeta> {

@@ -12,6 +12,7 @@ pub(super) struct Rail {
     occupied: bool,
     wait_exit: bool,
     leave_at: i64,
+    focus_moving: bool,
     obstacles: Vec<PixelRect>,
 }
 
@@ -35,7 +36,11 @@ impl Rail {
         }
         self.back = None;
         self.state.stage_live.clear();
+        self.state.stage_backs = Default::default();
+        self.state.stage_frames = Default::default();
         self.state.hovered = None;
+        self.state.stage_focus = Default::default();
+        self.focus_moving = false;
         self.leave_at = 0;
         self.last_layout = None;
     }
@@ -103,6 +108,8 @@ impl HostState {
                 || (self.gallery_win.visible && self.gallery_win.monitor_idx == i)
             {
                 self.rails[i].hide();
+                self.rails[i].state.cards.clear();
+                self.rails[i].state.app_groups.clear();
                 continue;
             }
             let d = self.monitors[i].display.clone();
@@ -117,6 +124,7 @@ impl HostState {
             if groups.is_empty() {
                 self.rails[i].hide();
                 self.rails[i].state.cards.clear();
+                self.rails[i].state.app_groups.clear();
                 self.rails[i].occupied = false;
                 continue;
             }
@@ -140,6 +148,8 @@ impl HostState {
                 .eq(rail.state.cards.iter().map(|c| stage_key(&c.window)))
             {
                 rail.state.hovered = None;
+                rail.state.stage_focus = Default::default();
+                rail.focus_moving = false;
             }
             let (wd, hd) = rail
                 .state
@@ -229,6 +239,8 @@ impl HostState {
             });
         }
         let win = rail.popup.as_mut().unwrap();
+        rail.state.stage_backs = Default::default();
+        rail.state.stage_frames = Default::default();
         let area = rail.area;
         let opening = !win.visible;
         if opening || displays::get_window_rect(win.hwnd.0 as isize) != Some(area) {
@@ -287,14 +299,18 @@ impl HostState {
         self.queue_stage_preview_captures(i);
     }
 
-    pub(super) fn animate_stages(&mut self) -> bool {
+    pub(super) fn animate_stages(&mut self, dt: f64) -> bool {
         let mut running = false;
         for (rail, m) in self.rails.iter_mut().zip(&self.monitors) {
             if rail
                 .popup
                 .as_ref()
-                .is_some_and(|p| p.visible && p.anim.active)
+                .is_some_and(|p| p.visible && (p.anim.active || rail.focus_moving))
             {
+                if rail.focus_moving {
+                    rail.focus_moving = rail.state.step_stage_focus(dt, self.opts.reduce_motion);
+                    running |= rail.focus_moving;
+                }
                 rail.paint(
                     &self.dev,
                     &self.prefs,
@@ -356,7 +372,18 @@ impl HostState {
         });
         if hit != rail.state.hovered {
             rail.state.hovered = hit;
-            rail.paint(&self.dev, &self.prefs, scale, read_system_light_theme());
+            if rail.visible() {
+                rail.focus_moving = rail.state.step_stage_focus(0., self.opts.reduce_motion);
+                rail.paint(
+                    &self.dev,
+                    &self.prefs,
+                    scale,
+                    self.monitors[i].bar_state.system_light,
+                );
+                if rail.focus_moving {
+                    self.ensure_anim_timer();
+                }
+            }
         }
     }
 
@@ -395,4 +422,11 @@ fn only_overlap_on_the_same_display_hides_the_rail() {
     assert!(!overlaps(rail, PixelRect::new(-8, 23, 1928, 1088)));
     assert!(overlaps(rail, PixelRect::new(-1920, -41, 0, 1000)));
     assert!(!overlaps(rail, PixelRect::new(-1700, 0, -80, 960)));
+}
+
+#[cfg(test)]
+impl Rail {
+    pub(super) fn surface(&self) -> Option<&TransparentSurface> {
+        self.popup.as_ref().map(|win| &win.surface)
+    }
 }

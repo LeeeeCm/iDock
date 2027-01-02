@@ -1,5 +1,5 @@
 use idock_core::layout::{DockEdge, PixelRect};
-use idock_core::motion::flight_pose;
+use idock_core::motion::{FLIGHT_DURATION_MS, flight_pose};
 use idock_win32::displays::{self, Display};
 use idock_win32::taskbar::wide;
 use idock_win32::thumbnail::WindowThumbnail;
@@ -119,7 +119,7 @@ impl FlightOverlay {
 
     /// Advances the 205ms flight animation; returns `false` when finished and ready to drop.
     pub fn step(&mut self) -> bool {
-        let t = self.started.elapsed().as_secs_f64() / 0.205;
+        let t = self.started.elapsed().as_secs_f64() * 1000. / FLIGHT_DURATION_MS;
         if t >= 1.0 {
             return false;
         }

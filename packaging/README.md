@@ -1,5 +1,13 @@
 # 构建与发布
 
+## 本地体验版更新
+
+在仓库根目录运行 `pwsh -File packaging/Update-Preview.ps1`。脚本构建 Rust Release，按哈希安装到当前用户的独立体验版目录，并同步桌面和开始菜单。已有验收过的构建时可传入 `-Executable <iDock.exe 的路径>` 跳过编译。
+
+自启动开启时同步启动目录中的 iDock.lnk，关闭时保持该文件不存在。脚本不改注册表或 Windows 的启动应用设置。遇到同名冲突会停止，写入失败会回滚。重复运行时 `Changed = 0` 表示无需修改。
+
+更新后正常退出旧实例，再从桌面快捷方式启动并核对进程路径。脚本本身不终止运行中的 iDock。运行 `pwsh -File tests/preview-links.ps1` 可在隔离目录验证切换和回滚。
+
 ## 本地构建
 
 在 Windows x64 准备 Rust stable MSVC、Visual Studio C++ 构建工具、.NET 8 SDK、PowerShell 7。以下命令在仓库根目录执行。无需私钥即可构建离线安装包。

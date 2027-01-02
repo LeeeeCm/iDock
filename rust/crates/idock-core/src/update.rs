@@ -18,11 +18,23 @@ pub struct SemVer {
     pub patch: u32,
 }
 
+const fn version_number(part: &str) -> u32 {
+    let bytes = part.as_bytes();
+    let mut result = 0u32;
+    let mut i = 0;
+    while i < bytes.len() {
+        assert!(bytes[i].is_ascii_digit());
+        result = result * 10 + (bytes[i] - b'0') as u32;
+        i += 1;
+    }
+    result
+}
+
 impl SemVer {
     pub const CURRENT: Self = Self {
-        major: 0,
-        minor: 0,
-        patch: 6,
+        major: version_number(env!("CARGO_PKG_VERSION_MAJOR")),
+        minor: version_number(env!("CARGO_PKG_VERSION_MINOR")),
+        patch: version_number(env!("CARGO_PKG_VERSION_PATCH")),
     };
 
     pub fn parse_exact(tag: &str) -> Option<Self> {

@@ -147,8 +147,9 @@ fn live_island() {
             6 => w.tab = 2,
             7 => w.tab = 3,
             8 => {
-                let scale = w.scale;
-                let p = LPARAM((((118. * scale) as isize) << 16) | ((532. * scale) as isize));
+                islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(304., 22.));
+                assert_eq!(islands.model.timer.digits, [0, 25, 0]);
+                let p = pos(532., 118.);
                 let _ = islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), p);
                 assert!(matches!(islands.model.timer.phase, Phase::Running(_)));
             }
@@ -180,12 +181,18 @@ fn live_island() {
                 w.progress = [0.25, 0.53, 0.8, 1.][i - 14];
                 islands.model.files.clear();
                 let t = islands.model.track.as_mut().unwrap();
+                t.sources = 2;
                 t.artist = "播放布局测试".into();
                 t.duration = 3000_000_000;
                 t.position = 750_000_000;
                 t.enabled = [true; 4];
             }
             18 => {
+                assert_eq!(w.hit(300., 97.), Some(Action::SwitchSource));
+                islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(300., 97.));
+                islands.message(hwnd, WM_LBUTTONUP, WPARAM(0), pos(300., 97.));
+                assert!(matches!(commands.try_recv(), Ok(Command::Switch(0))));
+                let w = &mut islands.windows[0];
                 w.tab = 1;
                 w.drag_from = Some(0);
             }
@@ -212,7 +219,12 @@ fn live_island() {
                 islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(532., 118.));
                 islands.windows[0].paint(&dev, &islands.model);
                 islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(532., 118.));
-                assert!(matches!(islands.model.timer.phase, Phase::Paused(_)));
+                let Phase::Paused(left) = islands.model.timer.phase else {
+                    panic!("not paused")
+                };
+                islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(304., 22.));
+                assert_eq!(islands.model.timer.phase, Phase::Paused(left + 60_000));
+                assert_eq!(islands.model.timer.digits, [0, 24, 46]);
             }
             21 => {
                 islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(532., 118.));
@@ -256,7 +268,7 @@ fn live_island() {
                 assert!(islands.windows[0].drag.is_none());
                 assert!(matches!(
                     commands.try_recv(),
-                    Ok(Command::Seek(3000_000_000))
+                    Ok(Command::Seek(_, 3000_000_000))
                 ));
                 assert_eq!(islands.model.track.as_ref().unwrap().position, 3000_000_000);
                 islands.message(hwnd, WM_LBUTTONDOWN, WPARAM(0), pos(100., 132.));
@@ -381,6 +393,119 @@ fn live_island() {
     }
     displays::raise_overlay(hwnd.0 as isize);
     capture("settings", x, y, 440, 608);
+    // Exercise every settings section on the same native surface.
+    for section in [
+        crate::panels::SettingsSection::Details,
+        crate::panels::SettingsSection::Behavior,
+        crate::panels::SettingsSection::Appearance,
+    ] {
+        settings.section = section;
+        for _ in 0..32 {
+            if !settings.step_controls(0.016, false) {
+                break;
+            }
+        }
+        surface
+            .paint(&dev, 440, 608, |rt| {
+                settings
+                    .render(
+                        &dev,
+                        rt,
+                        &DesktopPreferences::default(),
+                        false,
+                        false,
+                        Some(true),
+                        None,
+                    )
+                    .unwrap();
+            })
+            .unwrap();
+        assert!(
+            settings
+                .hits
+                .iter()
+                .all(|(_, r)| r.top >= 16. && r.bottom <= 592.)
+        );
+        capture(&format!("settings-{section:?}"), x, y, 440, 608);
+    }
+    for (page, height) in [
+        (BarPage::Center, 420),
+        (BarPage::Power, 140),
+        (BarPage::Volume, 150),
+        (BarPage::Tray, 180),
+        (BarPage::Folder, 420),
+        (BarPage::Overflow, 420),
+        (BarPage::Calendar, 440),
+        (BarPage::Wifi, 420),
+    ] {
+        let mut panel = crate::panels::BarPanelState {
+            page,
+            width: 366.,
+            height: height as f32,
+            battery: Some(idock_win32::session::BatteryStatus {
+                has_battery: true,
+                percent: 68,
+                plugged_in: true,
+                charging: true,
+                saver: false,
+                remaining_seconds: None,
+            }),
+            ..Default::default()
+        };
+        if page == BarPage::Wifi {
+            panel.networks = (0..7)
+                .map(|i| idock_win32::wlan::WirelessNetwork {
+                    adapter: Default::default(),
+                    hex: i.to_string(),
+                    name: format!("Studio Wi-Fi {i}"),
+                    profile: String::new(),
+                    signal: 94 - i * 12,
+                    connected: i == 0,
+                    secured: true,
+                    auth: 7,
+                    cipher: 4,
+                    available: true,
+                })
+                .collect();
+        }
+        if matches!(page, BarPage::Folder | BarPage::Overflow) {
+            panel.catalog_items = (0..12)
+                .map(|i| idock_win32::programs::CatalogEntry {
+                    id: i.to_string(),
+                    label: format!("项目 {i}"),
+                    target_path: String::new(),
+                    icon_path: String::new(),
+                    arguments: None,
+                    is_folder: i % 2 == 0,
+                })
+                .collect();
+        }
+        surface
+            .paint(&dev, 440, 608, |rt| {
+                panel
+                    .render(
+                        &dev,
+                        rt,
+                        &DesktopPreferences::default(),
+                        false,
+                        false,
+                        Some(true),
+                        None,
+                    )
+                    .unwrap();
+            })
+            .unwrap();
+        for (hit, r) in &panel.hits {
+            assert!(
+                r.left >= 0.
+                    && r.right <= panel.width
+                    && r.top >= 0.
+                    && r.bottom <= panel.height - 17.,
+                "{page:?} {hit:?} outside panel"
+            );
+        }
+        capture(&format!("bar-{page:?}"), x, y, 366, height);
+    }
     let mut bar = crate::panels::BarPanelState {
         page: BarPage::Search,
         width: 440.,
@@ -659,6 +784,11 @@ fn live_island() {
     }
 }
 fn capture(name: &str, x: i32, y: i32, width: i32, height: i32) {
+    if let Ok(views) = std::env::var("IDOCK_ISLAND_VIEWS")
+        && !views.split(',').any(|v| v == name)
+    {
+        return;
+    }
     let Ok(path) = std::env::var("IDOCK_ISLAND_CAPTURE") else {
         return;
     };
@@ -757,6 +887,9 @@ fn transparent_menu_and_dock_contrast_across_finishes() {
             prefs: prefs.clone(),
             ..Default::default()
         };
+        assert!(bar.refresh_contrast(&dev, 1280., &[0xffffffff, 0xff000000], 2, 1));
+        assert!(!bar.refresh_contrast(&dev, 1280., &[0xffeeeeee, 0xff111111], 2, 1));
+        assert!(bar.refresh_contrast(&dev, 1280., &[0xff111111, 0xffeeeeee], 2, 1));
         bar.update_local_contrast(&dev, 1280., &[0xffffffff, 0xff000000], 2, 1);
         assert_eq!(
             bar.local_dark.get(&MenuBarHit::Home),
@@ -836,7 +969,7 @@ fn live_contrast() {
                 .map(|i| colors[usize::from(offset + rect.left + i as f32 >= 500.)])
                 .collect()
         };
-        let samples = std::rc::Rc::new(pixels(surf));
+        let samples = std::sync::Arc::new(idock_glass::buffers::FramePixels::from(pixels(surf)));
         let single = pixels(dot);
         dock.surface_dark_ink = Some(true);
         dock.dot_dark_ink = Some(colors[1] == 0xffeeeeef);
@@ -909,6 +1042,35 @@ fn live_contrast() {
 }
 
 #[test]
+fn shelf_feedback_and_deadlines() {
+    let mut m = Model::default();
+    m.stash(vec![
+        "idock-missing-test-78af.txt".into(),
+        "B.txt".into(),
+        "idock-missing-test-78af.txt".into(),
+    ]);
+    assert_eq!(m.files, ["idock-missing-test-78af.txt", "B.txt"]);
+    assert!(m.hud.as_ref().unwrap().0.contains("重复"));
+    assert!(m.available_file(0).is_none());
+    assert_eq!(m.files.len(), 2);
+    assert!(m.hud.unwrap().0.contains("不可用"));
+
+    let mut timer = Countdown::default();
+    timer.set_seconds(86_339);
+    timer.start(100, 7);
+    timer.add_minute(101);
+    timer.add_minute(102);
+    assert_eq!(timer.phase, Phase::Running(86_399_100));
+    assert_eq!(timer.duration(), 86_399_000);
+    timer.reset();
+    timer.set_seconds(1);
+    timer.start(100, 7);
+    timer.add_minute(1100);
+    assert!(timer.tick(1100));
+    assert!(timer.alerts(7));
+}
+
+#[test]
 fn timer_columns_pause_and_deadline() {
     let mut timer = Countdown::default();
     timer.digits = [0, 0, 0];
@@ -956,4 +1118,111 @@ fn seek_clamps_and_previews_without_changing_playback() {
     assert_eq!(seek_position(rect, 174., t.duration), 450_000_000);
     assert_eq!(seek_position(rect, 291., t.duration), t.duration);
     assert_eq!(t.position, 60_000_000);
+}
+
+#[test]
+#[ignore = "real dual-monitor DirectComposition canvas comparison"]
+fn live_canvas_budget() {
+    use std::time::Instant;
+    use windows::Win32::System::ProcessStatus::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    use windows::Win32::UI::HiDpi::*;
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let commit = || unsafe {
+        let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
+        mem.cb = std::mem::size_of_val(&mem) as u32;
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&mut mem as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+            mem.cb,
+        )
+        .unwrap();
+        mem.PrivateUsage as f64 / 1048576.
+    };
+    let small = std::env::var_os("IDOCK_TEST_SHORT_CANVAS").is_some();
+    let dev = GraphicsDevice::new(false).unwrap();
+    assert!(dev.hardware);
+    let mut islands = Islands::default();
+    for d in displays::Display::all() {
+        let mut w = Island::new(&dev, &d, IslandStyle::Notch).unwrap();
+        w.compact = w.compact_target(&islands.model);
+        w.target = w.compact;
+        w.paint(&dev, &islands.model);
+        unsafe {
+            let _ = ShowWindow(w.hwnd, SW_SHOWNOACTIVATE);
+        }
+        w.visible = true;
+        islands.windows.push(w);
+    }
+    assert!(!islands.windows.is_empty());
+    let check = |w: &Island, expanded: bool| {
+        assert!(!w.dirty);
+        let size = w.surface.as_ref().unwrap().size();
+        let h = if small && !expanded { 36. } else { HEIGHT };
+        assert_eq!(
+            size,
+            (
+                (WIDTH * w.scale).round() as u32,
+                (h * w.scale).round() as u32
+            )
+        );
+        assert!(
+            w.contour
+                .as_ref()
+                .unwrap()
+                .contains(crate::device::pt(CENTER, 14.))
+        );
+        size.0 * size.1 * 8
+    };
+    let bytes: u32 = islands.windows.iter().map(|w| check(w, false)).sum();
+    println!(
+        "short={small} screens={} swap_payload={bytes} cold_commit={:.3}",
+        islands.windows.len(),
+        commit()
+    );
+    for i in 0..islands.windows.len() {
+        let mut samples = Vec::new();
+        for cycle in 0..12 {
+            islands.windows[i].open = true;
+            for frame in 0..16 {
+                if frame == 8 {
+                    islands.windows[i].open = false;
+                }
+                let start = Instant::now();
+                islands.animate(&dev, 1. / 60., false);
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                if cycle == 0 && frame == 0 {
+                    println!("display={i} first_expand_ms={ms:.3}");
+                }
+                samples.push(ms);
+                check(&islands.windows[i], true);
+                for (j, w) in islands.windows.iter().enumerate() {
+                    if i != j {
+                        check(w, false);
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        islands.animate(&dev, 1. / 60., true);
+        check(&islands.windows[i], true);
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "display={i} frames={} min={:.3} median={:.3} p95={:.3} max={:.3} commit={:.3}",
+            samples.len(),
+            samples[0],
+            samples[96],
+            samples[182],
+            samples[191],
+            commit()
+        );
+        std::thread::sleep(Duration::from_millis(850));
+        let w = &mut islands.windows[i];
+        w.paint(&dev, &islands.model);
+        check(w, false);
+    }
+    println!("closed_commit={:.3}", commit());
+    islands.close();
 }

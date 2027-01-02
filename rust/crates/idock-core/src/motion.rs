@@ -188,7 +188,8 @@ pub fn flight_pose(t: f64, restoring: bool, dir_x: i32, dir_y: i32) -> FlightPos
         1.0 - t * t
     };
     let scale = 0.16 + 0.84 * p;
-    let opacity = 0.85 * (PI * t).sin();
+    // Zero opacity velocity at both ends avoids a visible flash when the thumbnail detaches.
+    let opacity = 0.85 * (PI * t).sin().powi(2);
     let u = (scale - 0.16) / 0.84;
     FlightPose {
         scale,

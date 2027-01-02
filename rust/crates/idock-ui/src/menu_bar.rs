@@ -13,6 +13,8 @@ use crate::device::{FontFace, FontWeight, GraphicsDevice, d2d_color, pt};
 use crate::vector_art;
 use crate::widgets;
 
+mod sampling;
+
 pub const MENU_BAR_HEIGHT_DIP: f32 = 31.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,6 +27,8 @@ pub enum MenuBarHit {
     Windows,
     Desktop,
     Tray,
+    TrayExpand,
+    TrayIcon(usize),
     Battery,
     Network,
     Volume,
@@ -48,6 +52,7 @@ fn split_distances(items: &[(MenuBarHit, D2D_RECT_F, String)], width: f32, progr
 pub struct MenuBarState {
     pub prefs: DesktopPreferences,
     pub system_light: bool,
+    pub solid_backing: bool,
     pub high_contrast: bool,
     pub dark_ink: Option<bool>,
     pub front_name: String,
@@ -58,10 +63,16 @@ pub struct MenuBarState {
     pub wifi_online: Option<bool>,
     pub volume_muted: bool,
     pub tray_open: bool,
+    pub tray_expanded: bool,
+    pub inline_tray: std::sync::Arc<[idock_win32::tray::TrayItem]>,
+    pub tray_count: usize,
+    pub island_expanded: bool,
     pub clock_text: String,
+    pub hover_motion: crate::motion_fx::HoverMotion<MenuBarHit>,
     pub hovered: Option<MenuBarHit>,
     pub active_hit: Option<MenuBarHit>,
     pub local_dark: HashMap<MenuBarHit, bool>,
+    pub(crate) probes: sampling::Probes,
 }
 
 impl Default for MenuBarState {
@@ -69,6 +80,7 @@ impl Default for MenuBarState {
         Self {
             prefs: DesktopPreferences::default(),
             system_light: false,
+            solid_backing: false,
             high_contrast: false,
             dark_ink: None,
             front_name: "桌面".into(),
@@ -79,10 +91,16 @@ impl Default for MenuBarState {
             wifi_online: Some(true),
             volume_muted: false,
             tray_open: false,
+            tray_expanded: false,
+            inline_tray: Default::default(),
+            tray_count: 0,
+            island_expanded: false,
             clock_text: "12月30日 周三  16:00".into(),
+            hover_motion: Default::default(),
             hovered: None,
             active_hit: None,
             local_dark: HashMap::new(),
+            probes: Default::default(),
         }
     }
 }
@@ -129,6 +147,7 @@ impl MenuBarState {
             self.front_name.clone(),
         ));
         x += front_w;
+        let status_start = x;
 
         let max_headings = (((width - 760.0) / 90.0).floor().max(0.0) as usize).min(10);
         for (i, title) in self.app_headings.iter().take(max_headings).enumerate() {
@@ -175,17 +194,38 @@ impl MenuBarState {
         }
 
         // Right side (right-to-left)
-        let mut rx = width - 11.0;
+        let mut rx = width - 7.0;
+        let side = bottom - top;
+        items.push((
+            MenuBarHit::Tray,
+            D2D_RECT_F { left: rx - side, top, right: rx, bottom },
+            String::new(),
+        ));
+        rx -= side + 8.;
+        let status_index = items.len();
+        let gap = if self.island_expanded {
+            304.
+        } else if self.prefs.island == idock_core::preferences::IslandStyle::Off {
+            0.
+        } else {
+            crate::runtime::island::compact_width(width) * 0.5 + 6.
+        };
+        let limit = width * 0.5 - gap;
+        let clock = if limit < 345. {
+            self.clock_text.split_whitespace().last().unwrap_or(&self.clock_text)
+        } else {
+            &self.clock_text
+        };
         let med_fmt = dev.ui_format(13.0, FontWeight::Medium).ok();
         let clock_w = med_fmt
             .as_ref()
-            .map(|f| dev.measure_text(&self.clock_text, f, 220.0, 25.0).0)
+            .map(|f| dev.measure_text(clock, f, 220.0, 25.0).0)
             .unwrap_or(112.0)
             + pad * 2.0;
         items.push((
             MenuBarHit::Clock,
             D2D_RECT_F { left: rx - clock_w, top, right: rx, bottom },
-            self.clock_text.clone(),
+            clock.to_owned(),
         ));
         rx -= clock_w;
 
@@ -230,11 +270,32 @@ impl MenuBarState {
             rx -= tw;
         }
 
-        push_icon(&mut items, &mut rx, MenuBarHit::Tray, 34.0, "");
-        if self.prefs.island != idock_core::preferences::IslandStyle::Off {
+        if self.prefs.status_on_left {
+            let mut cursor = status_start;
+            let mut right = width - 7. - side - 8.;
+            items[status_index..].iter_mut().for_each(|(hit, r, _)| {
+                let w = r.right - r.left;
+                if matches!(hit, MenuBarHit::Search | MenuBarHit::ControlCenter) {
+                    r.right = right;
+                    right -= w;
+                    r.left = right;
+                } else {
+                    r.left = cursor;
+                    cursor += w;
+                    r.right = cursor;
+                }
+            });
+            for (_, r, _) in &mut items[2..status_index - 1] {
+                r.left += cursor - status_start;
+                r.right += cursor - status_start;
+            }
+            items.retain(|(hit, r, _)| {
+                matches!(hit, MenuBarHit::Tray | MenuBarHit::ControlCenter | MenuBarHit::Search)
+                    || r.right <= limit
+            });
+        } else {
             // Reserve the widest compact activity, keeping the tray reachable on small displays.
             let half = width * 0.5;
-            let gap = crate::runtime::island::compact_width(width) * 0.5 + 6.0;
             if rx < half + gap {
                 for optional in [MenuBarHit::Battery, MenuBarHit::Network, MenuBarHit::Volume, MenuBarHit::Search, MenuBarHit::Clock] {
                     if rx >= half + gap { break; }
@@ -255,6 +316,24 @@ impl MenuBarState {
                 _ => true,
             });
         }
+        // Keep the entire animated island canvas free, even on portrait displays.
+        items.retain(|(_, rect, _)| rect.right <= limit || rect.left >= width - limit);
+        let mut edge = items.iter().filter(|(_, r, _)| r.left >= width - limit)
+            .map(|(_, r, _)| r.left).fold(width, f32::min) - 6.;
+        let boundary = width - limit;
+        if edge - boundary >= 40. {
+            let label = if self.tray_expanded { "›".into() }
+                else if self.tray_count > 0 { format!("‹ {}", self.tray_count.min(99)) }
+                else { "‹".into() };
+            let button = if label.len() > 3 { 40. } else { 25. };
+            push_icon(&mut items, &mut edge, MenuBarHit::TrayExpand, button, &label);
+            if self.tray_expanded {
+                for i in 0..self.inline_tray.len() {
+                    if edge - 26. < boundary { break; }
+                    push_icon(&mut items, &mut edge, MenuBarHit::TrayIcon(i), 26., "");
+                }
+            }
+        }
         items
     }
 
@@ -268,10 +347,23 @@ impl MenuBarState {
         pixel_w: usize,
         pixel_h: usize,
     ) {
+        self.refresh_contrast(dev, width, pixels, pixel_w, pixel_h);
+    }
+
+    pub(crate) fn refresh_contrast(
+        &mut self,
+        dev: &GraphicsDevice,
+        width: f32,
+        pixels: &[u32],
+        pixel_w: usize,
+        pixel_h: usize,
+    ) -> bool {
         if self.high_contrast {
+            let changed = !self.local_dark.is_empty();
             self.local_dark.clear();
-            return;
+            return changed;
         }
+        let mut changed = false;
         for (hit, rect, _) in self.layout_hits(dev, width) {
             let cx = ((rect.left + rect.right) * 0.5) as f64;
             let cy = ((rect.top + rect.bottom) * 0.5) as f64;
@@ -290,8 +382,9 @@ impl MenuBarState {
                 eh,
                 prev,
             );
-            self.local_dark.insert(hit, dark);
+            changed |= self.local_dark.insert(hit, dark) != Some(dark);
         }
+        changed
     }
 
     pub fn render(
@@ -308,26 +401,68 @@ impl MenuBarState {
         // Translate each group as a unit, using its real extent rather than half the screen.
         let items = self.layout_hits(dev, width);
         let (left, right) = split_distances(&items, width, progress);
-        // The menu is always transparent. Its samples are for text contrast only.
-        let base_pal = self.palette();
+        // A maximized title bar can occupy the same pixels in preview/overlay mode.
+        let base_pal = if self.solid_backing {
+            let light = self.prefs.is_light_panel(self.system_light) && !self.high_contrast;
+            let mut fill = if light { idock_glass::palette::Rgba::new(245,248,253,255) }
+                else { idock_glass::palette::Rgba::new(28,31,38,255) };
+            fill.a = (255. * (1. - progress).clamp(0., 1.)) as u8;
+            unsafe {
+                let brush = rt.CreateSolidColorBrush(&d2d_color(fill), None)?;
+                rt.FillRectangle(&D2D_RECT_F { left:0., top:0., right:width, bottom:MENU_BAR_HEIGHT_DIP }, &brush);
+            }
+            if light { ThemePalette::LIGHT } else { ThemePalette::DARK }
+        } else { self.palette() };
         for (hit, mut rect, label) in items {
             let dx = if rect.left + rect.right < width { -left } else { right };
             rect.left += dx;
             rect.right += dx;
             if rect.right <= 0. || rect.left >= width { continue; }
             let mut pal = base_pal;
-            if !self.high_contrast && let Some(&dark) = self.local_dark.get(&hit)
+            if !self.solid_backing && !self.high_contrast && let Some(&dark) = self.local_dark.get(&hit)
             {
                 pal = ThemePalette::glass_ink(dark, true);
                 pal.ink = if dark { LOCAL_DARK_INK } else { LOCAL_LIGHT_INK };
             }
-            let hover_alpha = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+            let hover_alpha = self.hover_motion.amount(hit);
             let active_bg = if self.active_hit == Some(hit) {
                 Some(pal.selection)
             } else {
                 None
             };
             match hit {
+                MenuBarHit::TrayExpand => {
+                    let mut tile = pal.ink;
+                    tile.a = 27;
+                    widgets::draw_tool_button(dev, rt, rect, &label, if label.len()>3 {12.} else {18.},
+                        FontWeight::Bold, FontFace::Ui, pal.ink, pal.hover, Some(tile), hover_alpha, 7.)?;
+                }
+                MenuBarHit::TrayIcon(i) => {
+                    widgets::draw_tool_button(dev, rt, rect, "", 13., FontWeight::Normal, FontFace::Ui,
+                        pal.ink, pal.hover, None, hover_alpha, 6.)?;
+                    if let Some(icon) = self.inline_tray.get(i).and_then(|item| item.icon.as_ref()) {
+                        let x = (rect.left + rect.right) * 0.5;
+                        let y = (rect.top + rect.bottom) * 0.5;
+                        // Preserve the original artwork. Back only low-contrast marks.
+                        let (mut light, mut dark) = (0, 0);
+                        for px in icon.bgra.chunks_exact(4).step_by(3) {
+                            if px[3] < 128 { continue; }
+                            let luma = px[0] as u32 + 6 * px[1] as u32 + 3 * px[2] as u32;
+                            if luma < 4 * px[3] as u32 { dark += 1; }
+                            if luma > 6 * px[3] as u32 { light += 1; }
+                        }
+                        if (pal.ink.r > 128 && dark > 4 * light) || (pal.ink.r <= 128 && light > 4 * dark) {
+                            let mut backing = pal.ink;
+                            backing.a = 210;
+                            widgets::draw_tool_button(dev, rt, D2D_RECT_F {
+                                left:x-10., top:y-10., right:x+10., bottom:y+10.
+                            }, "", 13., FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, Some(backing), 0., 5.)?;
+                        }
+                        crate::dock_window::draw_icon_bitmap(rt, D2D_RECT_F {
+                            left:x-9., top:y-9., right:x+9., bottom:y+9.
+                        },icon)?;
+                    }
+                }
                 MenuBarHit::Home => {
                     widgets::draw_tool_button(
                         dev, rt, rect, "", 13.0, FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, active_bg, hover_alpha, 8.0,
@@ -354,8 +489,10 @@ impl MenuBarState {
                     )?;
                 }
                 MenuBarHit::Tray => {
+                    let mut tile = pal.ink;
+                    tile.a = if self.tray_open { 65 } else { 34 };
                     widgets::draw_tool_button(
-                        dev, rt, rect, "", 13.0, FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, active_bg, hover_alpha, 8.0,
+                        dev, rt, rect, "", 13.0, FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, Some(tile), hover_alpha, 7.0,
                     )?;
                     let cx = (rect.left + rect.right) * 0.5;
                     let cy = (rect.top + rect.bottom) * 0.5;
@@ -424,5 +561,38 @@ impl MenuBarState {
             }
         }
         Ok(())
+    }
+}
+
+#[test]
+fn tray_square_and_status_positions() {
+    let dev = GraphicsDevice::new(true).unwrap();
+    let mut bar = MenuBarState::default();
+    bar.battery_percent = Some(92);
+    bar.app_headings = vec!["窗口".into(); 10];
+    bar.tray_count = 17;
+    for width in [640., 800., 1280., 1536., 1920.] {
+        for left in [false, true] {
+            bar.prefs.status_on_left = left;
+            bar.island_expanded = false;
+            let mut hits = bar.layout_hits(&dev, width);
+            hits.sort_by(|a, b| a.1.left.total_cmp(&b.1.left));
+            let (hit, r, _) = hits.last().unwrap();
+            assert_eq!(*hit, MenuBarHit::Tray);
+            assert_eq!(r.right - r.left, r.bottom - r.top);
+            assert!(hits.windows(2).all(|p| p[0].1.right <= p[1].1.left + 0.01));
+            if width >= 1280. {
+                for key in [MenuBarHit::Clock, MenuBarHit::Battery, MenuBarHit::Network, MenuBarHit::Volume] {
+                    let rect = hits.iter().find(|h| h.0 == key).unwrap().1;
+                    assert_eq!(rect.right < width / 2., left);
+                }
+            }
+            bar.island_expanded = true;
+            bar.tray_expanded = true;
+            let expanded = bar.layout_hits(&dev, width);
+            assert!(expanded.iter().all(|(_, r, _)|
+                r.right <= width * 0.5 - 304. || r.left >= width * 0.5 + 304.));
+            bar.tray_expanded = false;
+        }
     }
 }

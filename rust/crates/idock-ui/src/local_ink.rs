@@ -1,11 +1,11 @@
 use idock_glass::contrast::{LOCAL_DARK_INK, LOCAL_LIGHT_INK, sample_local_dark};
 use idock_glass::palette::Rgba;
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 pub(crate) struct Background {
     pub id: u64,
-    pub pixels: Rc<Vec<u32>>,
+    pub pixels: Arc<idock_glass::buffers::FramePixels>,
     pub width: u32,
     pub height: u32,
     pub bounds: D2D_RECT_F,
@@ -83,7 +83,7 @@ fn popup_ink_tracks_local_changes_with_offset_and_hysteresis() {
     ] {
         ink.background = Some(Background {
             id: 1004,
-            pixels: Rc::new(pair.to_vec()),
+            pixels: Arc::new(pair.to_vec().into()),
             width: 2,
             height: 1,
             bounds,

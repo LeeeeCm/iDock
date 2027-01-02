@@ -50,6 +50,7 @@ pub enum DockHit {
     Item(usize),
     Overflow,
     RecycleBin,
+    Clock,
     ControlCenter,
 }
 
@@ -100,6 +101,7 @@ pub struct DockStripState {
     pub pointer_in_strip: bool,
     pub pointer_in_dot: bool,
     pub hovered_hit: Option<DockHit>,
+    pub hover_motion: crate::motion_fx::HoverMotion<DockHit>,
     pub tooltip_bounds: std::cell::Cell<Option<D2D_RECT_F>>,
     pub tooltip_dark_ink: Option<bool>,
     pub suppress_tooltip: bool,
@@ -139,6 +141,7 @@ impl DockStripState {
             pointer_in_strip: false,
             pointer_in_dot: false,
             hovered_hit: None,
+            hover_motion: Default::default(),
             tooltip_bounds: Default::default(),
             tooltip_dark_ink: None,
             suppress_tooltip: false,
@@ -196,6 +199,8 @@ impl DockStripState {
         } else {
             self.max_strip_length
         };
+        let clock = self.prefs.dock_clock && !self.prefs.edge.is_side() && limit >= 520.;
+        let limit = limit - if clock { 64. } else { 0. };
         let visible_items = visible_dock_count(self.items.len(), limit, size as f64, gap as f64, options);
         let overflow_count = self.items.len().saturating_sub(visible_items);
         let overflow_active = self.items[visible_items..].iter().any(|i| i.active);
@@ -308,6 +313,12 @@ impl DockStripState {
             cursor += size + gap * 0.25;
         }
 
+        if clock {
+            slots.push((DockHit::Clock, D2D_RECT_F {
+                left: cursor + 4., right: cursor + 64., top: icon_y, bottom: icon_y + size,
+            }));
+            cursor += 64.;
+        }
         let surface_right = cursor + 10.0; // Surface padding right = 10
         let surface_rect = D2D_RECT_F {
             left: pad_x,
@@ -359,7 +370,7 @@ impl DockStripState {
         if self.slot_anims.len() != layout.slots.len() {
             self.slot_anims.resize_with(layout.slots.len(), SlotAnim::default);
         }
-        let mut active = false;
+        let mut active = self.hover_motion.step(self.hovered_hit, dt, reduced_motion);
         let size = self.prefs.icon_size;
         let spacing = self.prefs.spacing;
         let zoom_pct = if self.prefs.magnify && !reduced_motion {
@@ -380,7 +391,7 @@ impl DockStripState {
             && let Some(px) = self.pointer_x
         {
             for (idx, (hit, rect)) in layout.slots.iter().enumerate() {
-                if !matches!(hit, DockHit::SizeGrip | DockHit::ControlCenter) {
+                if !matches!(hit, DockHit::SizeGrip | DockHit::Clock | DockHit::ControlCenter) {
                     let cx = ((rect.left + rect.right) * 0.5) as f64;
                     let pose = lens_pose(cx - px as f64, size, spacing, zoom_pct);
                     let z = (pose.scale - 1.0).max(0.0);
@@ -393,11 +404,11 @@ impl DockStripState {
         if total_growth > 0.0 {
             let mut cum = 0.0f64;
             for (idx, (hit, _)) in layout.slots.iter().enumerate() {
-                if !matches!(hit, DockHit::SizeGrip | DockHit::ControlCenter) {
+                if !matches!(hit, DockHit::SizeGrip | DockHit::Clock | DockHit::ControlCenter) {
                     let g = target_scales[idx] * size;
                     target_shifts[idx] = cum + g * 0.5 - total_growth * 0.5;
                     cum += g;
-                } else if *hit == DockHit::ControlCenter {
+                } else if matches!(hit, DockHit::Clock | DockHit::ControlCenter) {
                     // Glide the detached Control Center dot outward with the breathing glass capsule!
                     target_shifts[idx] = total_growth * 0.5;
                 }
@@ -552,7 +563,7 @@ impl DockStripState {
         if let Some(first_i) = layout
             .slots
             .iter()
-            .position(|(h, _)| !matches!(h, DockHit::SizeGrip | DockHit::ControlCenter))
+            .position(|(h, _)| !matches!(h, DockHit::SizeGrip | DockHit::Clock | DockHit::ControlCenter))
             && let Some(sa) = self.slot_anims.get(first_i)
         {
             left_exp = (sa.shift_x.position as f32 - sa.zoom.position as f32 * size * 0.5).min(0.0);
@@ -560,7 +571,7 @@ impl DockStripState {
         if let Some(last_i) = layout
             .slots
             .iter()
-            .rposition(|(h, _)| !matches!(h, DockHit::SizeGrip | DockHit::ControlCenter))
+            .rposition(|(h, _)| !matches!(h, DockHit::SizeGrip | DockHit::Clock | DockHit::ControlCenter))
             && let Some(sb) = self.slot_anims.get(last_i)
         {
             right_exp = (sb.shift_x.position as f32 + sb.zoom.position as f32 * size * 0.5).max(0.0);
@@ -724,7 +735,12 @@ impl DockStripState {
     pub fn hit_test(&self, wx_dip: f32, wy_dip: f32) -> Option<(usize, DockHit)> {
         let (along, across) = self.window_to_strip(wx_dip, wy_dip);
         let layout = self.layout();
+        let (_, dot) = self.live_surface_and_dot(&layout);
+        if along >= dot.left && along <= dot.right && across >= dot.top && across <= dot.bottom {
+            return Some((layout.slots.len() - 1, DockHit::ControlCenter));
+        }
         for (i, &(hit, rect)) in layout.slots.iter().enumerate() {
+            if hit == DockHit::ControlCenter { continue; }
             // Account for magnified icon visual shift when hovering!
             let (extra_top, shift_x) = if let Some(a) = self.slot_anims.get(i) {
                 let s = a.zoom.position as f32;
@@ -798,7 +814,8 @@ impl DockStripState {
             DockHit::SizeGrip => Some("拖动调整大小 · 双击恢复默认".into()),
             DockHit::Overflow => Some("更多应用".into()),
             DockHit::RecycleBin => Some("回收站".into()),
-            DockHit::ControlCenter => Some("控制中心".into()),
+            DockHit::Clock => Some("日历".into()),
+            DockHit::ControlCenter => Some("系统托盘".into()),
             DockHit::Item(i) => self.items.get(i).map(|it| it.display_name.clone()),
         }
     }
@@ -890,10 +907,10 @@ impl DockStripState {
         if !self.high_contrast {
             rule_col.a = ((rule_col.a as f32) * 0.62).round() as u8;
         }
-        let grip_col = if self.grip_hovered || self.grip_active {
+        let grip_col = if self.grip_active {
             surf_pal.accent
         } else {
-            rule_col
+            rule_col.lerp(surf_pal.accent, self.hover_motion.amount(DockHit::SizeGrip))
         };
         let rule_brush = |rect, color| {
             let ink = dev.ink.borrow_mut().resolve(rect, color);
@@ -1156,6 +1173,8 @@ impl DockStripState {
             };
             self.tooltip_bounds.set(Some(label_rect));
             let dark_text = self.tooltip_dark_ink.unwrap_or(light_panel);
+            let alpha = self.hovered_hit.map_or(1., |hit| 0.36 + 0.64 * self.hover_motion.amount(hit));
+            let fade = |c: Rgba| Rgba { a: (c.a as f32 * alpha).round() as u8, ..c };
             let fg_col = if dark_text {
                 Rgba::from_argb(0xFF1F_242D)
             } else {
@@ -1170,7 +1189,7 @@ impl DockStripState {
                         top: label_rect.top + dy, bottom: label_rect.bottom + dy,
                     };
                     draw_text_aligned(dev, rt, &label, shifted, 12.0, FontWeight::SemiBold,
-                        Rgba::from_argb(shadow), DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                        fade(Rgba::from_argb(shadow)), DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 }
             }
             draw_text_aligned(
@@ -1180,7 +1199,7 @@ impl DockStripState {
                 label_rect,
                 12.0,
                 FontWeight::SemiBold,
-                fg_col,
+                fade(fg_col),
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
         }
@@ -1346,7 +1365,20 @@ impl DockStripState {
                 surf_pal.ink,
             )?,
             DockHit::ControlCenter => {
-                vector_art::draw_control_center_icon(rt, rect, dot_pal.ink, dot_pal.cutout)?
+                crate::widgets::draw_tool_button(dev, rt, rect, "\u{E712}", (rect.right - rect.left) * 0.58,
+                    FontWeight::Normal, crate::device::FontFace::Symbol, dot_pal.ink,
+                    dot_pal.hover, None, 0., 0.)?;
+            }
+            DockHit::Clock => {
+                let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+                let mid = (rect.top + rect.bottom) * 0.5;
+                for (label, top, size, weight) in [
+                    (format!("{:02}:{:02}", now.wHour, now.wMinute), mid - 17., 13., FontWeight::Bold),
+                    (format!("{:02}/{:02}", now.wMonth, now.wDay), mid, 11., FontWeight::Normal),
+                ] {
+                    crate::panels::draw_text_aligned(dev, rt, &label,
+                        D2D_RECT_F {top, bottom: top + 17., ..rect}, size, weight, surf_pal.ink, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                }
             }
             DockHit::Item(i) => {
                 let item = &self.items[i];
@@ -1382,6 +1414,22 @@ impl DockStripState {
                 }
                 if item.activity != Activity::default() {
                     vector_art::draw_activity_overlay(dev, rt, rect, item.activity)?;
+                }
+                if item.is_recent {
+                    use crate::device::pt;
+                    use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
+                    let r = ((rect.right - rect.left) * 0.16).clamp(5., 10.);
+                    let x = rect.right - r;
+                    let y = rect.bottom - r;
+                    let face = D2D1_ELLIPSE { point: pt(x, y), radiusX: r, radiusY: r };
+                    unsafe {
+                        let fill = rt.CreateSolidColorBrush(&d2d_color(Rgba::new(32, 39, 54, 245)), None)?;
+                        let ink = rt.CreateSolidColorBrush(&d2d_color(Rgba::WHITE), None)?;
+                        rt.FillEllipse(&face, &fill);
+                        rt.DrawEllipse(&face, &ink, 1., None);
+                        rt.DrawLine(pt(x, y - r * 0.64), pt(x, y), &ink, 1.35, None);
+                        rt.DrawLine(pt(x, y), pt(x + r * 0.48, y + r * 0.25), &ink, 1.35, None);
+                    }
                 }
                 // Running dot / active pill shares icon transform and adapts to all 4 edges!
                 if !is_lifted_drag && self.prefs.indicators && (item.running || item.active) {
@@ -1641,7 +1689,7 @@ mod tests {
         }
         let lay = state.layout();
         let size = state.prefs.icon_size as f32;
-        for &(_, target_rect) in lay.slots.iter().filter(|(h, _)| !matches!(h, DockHit::SizeGrip | DockHit::ControlCenter)) {
+        for &(_, target_rect) in lay.slots.iter().filter(|(h, _)| !matches!(h, DockHit::SizeGrip | DockHit::Clock | DockHit::ControlCenter)) {
             state.pointer_in_strip = true;
             state.pointer_x = Some((target_rect.left + target_rect.right) * 0.5);
             for _ in 0..50 {
@@ -1649,7 +1697,7 @@ mod tests {
             }
             let mut prev_right = f32::NEG_INFINITY;
             for (idx, &(hit, rect)) in lay.slots.iter().enumerate() {
-                if matches!(hit, DockHit::SizeGrip | DockHit::ControlCenter) {
+                if matches!(hit, DockHit::SizeGrip | DockHit::Clock | DockHit::ControlCenter) {
                     continue;
                 }
                 let a = &state.slot_anims[idx];

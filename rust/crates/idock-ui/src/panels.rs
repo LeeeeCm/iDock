@@ -30,6 +30,8 @@ use crate::motion_fx::{ContentSlideAnim, paint_content_slide};
 use crate::vector_art;
 use crate::widgets;
 mod search;
+mod commands;
+pub use commands::SearchAction;
 
 pub(crate) fn matches_name(label: &str, lowercase_query: &str) -> bool {
     let name = label.to_lowercase();
@@ -64,12 +66,16 @@ pub enum SettingsHit {
     CheckUpdates,
     RestoreDefaults,
     OpenTray,
+    Preferences,
     Quit,
 }
 
 pub struct SettingsPanelState {
     pub section: SettingsSection,
+    pub switches: std::collections::HashMap<&'static str, (idock_core::motion::Spring, bool)>,
+    pub tab_position: Option<idock_core::motion::Spring>,
     pub scroll_y: f32,
+    pub hover_motion: crate::motion_fx::HoverMotion<SettingsHit>,
     pub hovered: Option<SettingsHit>,
     pub hits: Vec<(SettingsHit, D2D_RECT_F)>,
     pub content_anim: ContentSlideAnim,
@@ -85,8 +91,11 @@ pub struct SettingsPanelState {
 impl Default for SettingsPanelState {
     fn default() -> Self {
         Self {
+            switches: Default::default(),
+            tab_position: None,
             section: SettingsSection::Appearance,
             scroll_y: 0.0,
+            hover_motion: Default::default(),
             hovered: None,
             hits: Vec::new(),
             content_anim: ContentSlideAnim::default(),
@@ -113,6 +122,25 @@ impl SettingsSection {
 }
 
 impl SettingsPanelState {
+    pub(crate) fn step_controls(&mut self, dt: f64, reduced: bool) -> bool {
+        let mut moving = false;
+        let mut advance = |spring: &mut idock_core::motion::Spring, target: f64| {
+            moving |= spring.position != target || spring.velocity != 0.;
+            if reduced {
+                *spring = idock_core::motion::Spring::new(target);
+            } else {
+                moving |= spring.step(target, dt, 38.);
+            }
+        };
+        for (spring, checked) in self.switches.values_mut() {
+            advance(spring, if *checked { 1. } else { 0. });
+        }
+        if let Some(tab) = &mut self.tab_position {
+            advance(tab, self.section.order() as f64);
+        }
+        moving
+    }
+
     pub const WIDTH: f32 = 408.0;
     pub const HEIGHT: f32 = 576.0;
 
@@ -191,6 +219,14 @@ impl SettingsPanelState {
             (SettingsSection::Details, "更多设置"),
         ];
         let tab_w = content_w / 4.0;
+        let track = D2D_RECT_F { left: x0 - 2., top: y - 2., right: x1, bottom: y + 32. };
+        widgets::draw_tool_button(dev, rt, track, "", 13., FontWeight::Medium, FontFace::Ui,
+            pal.ink, pal.hover, None, 0.5, 10.)?;
+        let tab = self.tab_position.get_or_insert_with(|| idock_core::motion::Spring::new(self.section.order() as f64));
+        let left = x0 + tab.position as f32 * tab_w;
+        widgets::draw_tool_button(dev, rt, D2D_RECT_F {
+            left, top: y, right: left + tab_w - 2., bottom: y + 30.,
+        }, "", 13., FontWeight::Medium, FontFace::Ui, pal.ink, pal.hover, Some(pal.selection), 0., 8.)?;
         for (i, &(sec, label)) in tabs.iter().enumerate() {
             let r = D2D_RECT_F {
                 left: x0 + i as f32 * tab_w,
@@ -198,7 +234,7 @@ impl SettingsPanelState {
                 right: x0 + (i + 1) as f32 * tab_w - 2.0,
                 bottom: y + 30.0,
             };
-            let bg = if self.section == sec { Some(pal.selection) } else { None };
+            let bg = None;
             self.push_button(dev, rt, SettingsHit::Tab(sec), r, label, 13.0, FontWeight::Medium, FontFace::Ui, &pal, bg)?;
         }
         y += 40.0;
@@ -314,11 +350,20 @@ impl SettingsPanelState {
                     let rect = D2D_RECT_F {left, top:y, right:left+w-4.0, bottom:y+30.0};
                     self.push_button(dev, rt, SettingsHit::Island(style), rect, label, 13.0, FontWeight::Medium, FontFace::Ui, &pal, (prefs.island == style).then_some(pal.selection))?;
                 }
-                y += 38.0;
-                y = self.draw_toggle_row(dev, rt, x0, x1, y, "悬停预览窗口", prefs.window_previews, true, "window_previews", &pal)?;
-                y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "Alt + Tab  应用切换", prefs.app_switcher, true, "app_switcher", &pal)?;
-                y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "Win + Tab  窗口总览", prefs.window_overview, true, "window_overview", &pal)?;
-                let _ = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "台前调度", prefs.stage_manager, true, "stage_manager", &pal)?;
+                y += 50.;
+                for (key, label, checked, detail) in [
+                    ("window_previews", "悬停预览窗口", prefs.window_previews, "指向 Dock 中运行的应用，查看它的窗口。"),
+                    ("app_switcher", "Alt + Tab  应用切换", prefs.app_switcher, "按应用分组切换，用上下键展开或收起窗口。"),
+                    ("window_overview", "Win + Tab  窗口总览", prefs.window_overview, "同时查看打开的窗口，选择一个回到前台。"),
+                    ("stage_manager", "台前调度", prefs.stage_manager, "在屏幕侧边平铺预览，悬停放大并显示应用名。"),
+                ] {
+                    y = self.draw_toggle_row(dev, rt, x0, x1, y, label, checked, true, key, &pal)?;
+                    let muted = Rgba { a: (pal.ink.a as f32 * 0.78) as u8, ..pal.ink };
+                    draw_text_aligned(dev, rt, detail, D2D_RECT_F {
+                        left: x0 + 6., top: y - 3., right: x1 - 6., bottom: y + 17.,
+                    }, 12., FontWeight::Normal, muted, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                    y += 32.;
+                }
             }
             SettingsSection::Behavior => {
                 y = self.draw_toggle_row(dev, rt, x0, x1, y, "桌面上自动隐藏 Dock", prefs.auto_hide_dock, true, "auto_hide_dock", &pal)?;
@@ -359,7 +404,16 @@ impl SettingsPanelState {
                 y = self.draw_toggle_row(dev, rt, x0, x1, y, "任务视图", prefs.task_view, true, "task_view", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y, "回收站", prefs.recycle_bin, true, "recycle_bin", &pal)?;
                 y = self.draw_toggle_row(dev, rt, x0, x1, y + 6.0, "低内存模式（软件合成）", prefs.low_memory, true, "low_memory", &pal)?;
-                y += 10.0;
+                let status = match (dev.hardware, prefs.low_memory) {
+                    (true, false) => "当前使用系统合成。切换需重启，软件合成可能降低流畅度。",
+                    (true, true) => "当前使用系统合成。重启后改用软件合成，可能降低流畅度。",
+                    (false, true) => "软件合成已生效。内存变化因设备而异，可能降低流畅度。",
+                    (false, false) => "当前使用软件合成。重启后将优先尝试系统合成。",
+                };
+                draw_text_aligned(dev, rt, status, D2D_RECT_F {
+                    left: x0 + 4., top: y, right: x1, bottom: y + 22.,
+                }, 12., FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                y += 24.0;
                 draw_text_aligned(dev, rt, &self.update_status, D2D_RECT_F { left: x0 + 4.0, top: y, right: x1 - 106.0, bottom: y + 30.0 }, 12.0, FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
                 let upd_label = self.update_action_label.clone();
                 self.push_button(dev, rt, SettingsHit::CheckUpdates, D2D_RECT_F { left: x1 - 100.0, top: y, right: x1, bottom: y + 30.0 }, &upd_label, 12.5, FontWeight::Medium, FontFace::Ui, &pal, Some(pal.hover))?;
@@ -378,6 +432,7 @@ impl SettingsPanelState {
             rt.FillRectangle(&D2D_RECT_F { left: x0, top: foot_y - 8.0, right: x1, bottom: foot_y - 7.0 }, &div_b);
         }
         self.push_button(dev, rt, SettingsHit::OpenTray, D2D_RECT_F { left: x0, top: foot_y, right: x0 + 88.0, bottom: foot_y + 32.0 }, "系统托盘", 13.0, FontWeight::Normal, FontFace::Ui, &pal, None)?;
+        self.push_button(dev, rt, SettingsHit::Preferences, D2D_RECT_F { left: x0 + 96., top: foot_y, right: x1 - 100., bottom: foot_y + 32. }, "完整偏好设置", 13., FontWeight::Medium, FontFace::Ui, &pal, Some(pal.selection))?;
         self.push_button(dev, rt, SettingsHit::Quit, D2D_RECT_F { left: x1 - 92.0, top: foot_y, right: x1, bottom: foot_y + 32.0 }, "退出 iDock", 13.0, FontWeight::Normal, FontFace::Ui, &pal, None)?;
 
         Ok(())
@@ -398,7 +453,7 @@ impl SettingsPanelState {
         bg: Option<Rgba>,
     ) -> Result<()> {
         self.hits.push((hit, rect));
-        let hover = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+        let hover = self.hover_motion.amount(hit);
         widgets::draw_tool_button(dev, rt, rect, label, font_size, weight, face, pal.ink, pal.hover, bg, hover, 8.0)
     }
 
@@ -419,7 +474,7 @@ impl SettingsPanelState {
         draw_text_aligned(dev, rt, label, D2D_RECT_F { left: x0 + 4.0, top: y, right: x0 + 74.0, bottom: y + 26.0 }, 13.0, FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
         let slider_r = D2D_RECT_F { left: x0 + 78.0, top: y, right: x1 - 44.0, bottom: y + 26.0 };
         self.hits.push((hit, slider_r));
-        let scale = if self.hovered == Some(hit) { 1.08 } else { 1.0 };
+        let scale = 1. + 0.16 * self.hover_motion.amount(hit);
         widgets::draw_slider(rt, slider_r, frac, pal, scale)?;
         draw_text_aligned(dev, rt, val_text, D2D_RECT_F { left: x1 - 42.0, top: y, right: x1, bottom: y + 26.0 }, 13.0, FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
         Ok(y + 34.0)
@@ -440,14 +495,22 @@ impl SettingsPanelState {
         pal: &ThemePalette,
     ) -> Result<f32> {
         let row_r = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 32.0 };
-        self.hits.push((SettingsHit::Toggle(key), row_r));
+        if enabled {
+            self.hits.push((SettingsHit::Toggle(key), row_r));
+            let hover = self.hover_motion.amount(SettingsHit::Toggle(key));
+            widgets::draw_tool_button(dev, rt, row_r, "", 13., FontWeight::Normal, FontFace::Ui,
+                pal.ink, pal.hover, None, hover * 0.72, 8.)?;
+        }
         let mut ink = pal.ink;
         if !enabled {
             ink.a = ((ink.a as f32) * 0.56).round() as u8;
         }
         draw_text_aligned(dev, rt, label, D2D_RECT_F { left: x0 + 6.0, top: y, right: x1 - 48.0, bottom: y + 32.0 }, 13.0, FontWeight::Normal, ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
         let sw_r = D2D_RECT_F { left: x1 - 42.0, top: y + 4.5, right: x1 - 3.0, bottom: y + 27.5 };
-        widgets::draw_toggle_switch(rt, sw_r, if checked { 1.0 } else { 0.0 }, enabled)?;
+        let (knob, target) = self.switches.entry(key).or_insert_with(||
+            (idock_core::motion::Spring::new(if checked { 1. } else { 0. }), checked));
+        *target = checked;
+        widgets::draw_toggle_switch(rt, sw_r, knob.position as f32, enabled)?;
         Ok(y + 33.0)
     }
 
@@ -549,6 +612,7 @@ pub enum BarHit {
     OpenWindowsOverflow,
     CatalogItem(usize),
     SearchTab(usize),
+    Command(SearchAction),
     QuickFiles,
     QuickWinSettings,
     QuickDesktop,
@@ -564,6 +628,7 @@ pub struct BarPanelState {
     pub from_dock: bool,
     pub width: f32,
     pub height: f32,
+    pub hover_motion: crate::motion_fx::HoverMotion<BarHit>,
     pub hovered: Option<BarHit>,
     pub hits: Vec<(BarHit, D2D_RECT_F)>,
     pub content_anim: ContentSlideAnim,
@@ -571,6 +636,7 @@ pub struct BarPanelState {
     pub volume_muted: bool,
     pub battery: Option<BatteryStatus>,
     pub networks: Vec<WirelessNetwork>,
+    pub wifi_loading: bool,
     pub tray_items: Vec<TrayItem>,
     pub tray_loading: bool,
     pub tray_needs_overflow: bool,
@@ -580,6 +646,7 @@ pub struct BarPanelState {
     pub start_scroll: usize,
     pub search_tab: usize,
     pub search_selected: usize,
+    pub(crate) timer_block: Option<&'static str>,
     pub search: SearchInputState,
     pub search_rect: D2D_RECT_F,
     pub pending_power: Option<SessionAction>,
@@ -598,6 +665,7 @@ impl Default for BarPanelState {
             from_dock: false,
             width: 366.0,
             height: 440.0,
+            hover_motion: Default::default(),
             hovered: None,
             hits: Vec::new(),
             content_anim: ContentSlideAnim::default(),
@@ -605,6 +673,7 @@ impl Default for BarPanelState {
             volume_muted: false,
             battery: None,
             networks: Vec::new(),
+            wifi_loading: false,
             tray_items: Vec::new(),
             tray_loading: false,
             tray_needs_overflow: false,
@@ -614,6 +683,7 @@ impl Default for BarPanelState {
             start_scroll: 0,
             search_tab: 0,
             search_selected: 0,
+            timer_block: None,
             search: SearchInputState::new("搜索应用"),
             search_rect: D2D_RECT_F::default(),
             pending_power: None,
@@ -632,7 +702,7 @@ fn tray_stencil(icon: &IconBitmap, ink: Rgba) -> Option<IconBitmap> {
         return None;
     }
     let mut tinted = icon.clone();
-    for px in tinted.bgra.chunks_exact_mut(4) {
+    for px in std::sync::Arc::make_mut(&mut tinted.bgra).chunks_exact_mut(4) {
         let alpha = px[3] as u16;
         for (channel, color) in px[..3].iter_mut().zip([ink.b, ink.g, ink.r]) {
             *channel = ((color as u16 * alpha + 127) / 255) as u8;
@@ -643,10 +713,10 @@ fn tray_stencil(icon: &IconBitmap, ink: Rgba) -> Option<IconBitmap> {
 
 #[test]
 fn tray_ink_preserves_alpha_and_colored_art() {
-    let mut icon = IconBitmap { width: 2, height: 1, bgra: vec![0,0,0,128, 0,0,0,0] };
+    let mut icon = IconBitmap { width: 2, height: 1, bgra: vec![0,0,0,128, 0,0,0,0].into() };
     let tinted = tray_stencil(&icon, Rgba::WHITE).unwrap();
-    assert_eq!(tinted.bgra, [128,128,128,128, 0,0,0,0]);
-    icon.bgra[0] = 128;
+    assert_eq!(tinted.bgra.as_slice(), & [128,128,128,128, 0,0,0,0]);
+    std::sync::Arc::make_mut(&mut icon.bgra)[0] = 128;
     assert!(tray_stencil(&icon, Rgba::WHITE).is_none());
 }
 
@@ -745,6 +815,9 @@ impl BarPanelState {
                 let card = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 66.0 };
                 self.hits.push((BarHit::OpenPage(BarPage::Calendar), card));
                 fill_block(rt, card, &pal)?;
+                let hover = self.hover_motion.amount(BarHit::OpenPage(BarPage::Calendar));
+                widgets::draw_tool_button(dev, rt, card, "", 13., FontWeight::Normal, FontFace::Ui,
+                    pal.ink, pal.hover, None, hover, 13.)?;
                 let cdate = chinese_date_for(self.today.0, self.today.1, self.today.2);
                 draw_text_aligned(dev, rt, &format!("{}  {}", self.clock_date, self.clock_time), D2D_RECT_F { left: card.left + 12.0, top: card.top + 8.0, right: card.right - 12.0, bottom: card.top + 36.0 }, 19.0, FontWeight::SemiBold, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
                 let mut sub_col = pal.ink;
@@ -777,7 +850,7 @@ impl BarPanelState {
                 self.push_btn(dev, rt, BarHit::VolumeMute, mute_r, if self.volume_muted { "\u{E74F}" } else { "\u{E767}" }, 15.0, FontWeight::Normal, FontFace::Symbol, &pal, None)?;
                 let sr = D2D_RECT_F { left: vcard.left + 40.0, top: vcard.top + 14.0, right: vcard.right - 46.0, bottom: vcard.top + 40.0 };
                 self.hits.push((BarHit::VolumeSlider, sr));
-                widgets::draw_slider(rt, sr, self.volume_level as f32 / 100.0, &pal, 1.0)?;
+                widgets::draw_slider(rt, sr, self.volume_level as f32 / 100.0, &pal, 1. + 0.16 * self.hover_motion.amount(BarHit::VolumeSlider))?;
                 draw_text_aligned(dev, rt, &format!("{}%", self.volume_level), D2D_RECT_F { left: vcard.right - 44.0, top: vcard.top + 14.0, right: vcard.right - 8.0, bottom: vcard.top + 40.0 }, 12.5, FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
                 y += 62.0;
 
@@ -790,17 +863,29 @@ impl BarPanelState {
                 self.push_btn(dev, rt, BarHit::VolumeMute, mute_r, if self.volume_muted { "\u{E74F}" } else { "\u{E767}" }, 16.0, FontWeight::Normal, FontFace::Symbol, &pal, None)?;
                 let sr = D2D_RECT_F { left: vcard.left + 44.0, top: vcard.top + 20.0, right: vcard.right - 48.0, bottom: vcard.top + 46.0 };
                 self.hits.push((BarHit::VolumeSlider, sr));
-                widgets::draw_slider(rt, sr, self.volume_level as f32 / 100.0, &pal, 1.0)?;
+                widgets::draw_slider(rt, sr, self.volume_level as f32 / 100.0, &pal, 1. + 0.16 * self.hover_motion.amount(BarHit::VolumeSlider))?;
                 draw_text_aligned(dev, rt, &format!("{}%", self.volume_level), D2D_RECT_F { left: vcard.right - 46.0, top: vcard.top + 20.0, right: vcard.right - 8.0, bottom: vcard.top + 46.0 }, 13.0, FontWeight::Medium, pal.ink, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             }
             BarPage::Power => {
-                let pct = self.battery.map_or(100, |b| b.percent);
+                let Some(battery) = self.battery.filter(|b| b.has_battery) else {
+                    draw_text_aligned(dev, rt, "暂无电池信息", D2D_RECT_F {
+                        left: x0, top: y, right: x1, bottom: y + 48.,
+                    }, 13., FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+                    return Ok(());
+                };
+                let pct = battery.percent;
+                let status = if battery.charging { "充电中" } else if battery.plugged_in {
+                    "已连接电源"
+                } else if battery.saver { "节电模式" } else { "使用电池" };
+                draw_text_aligned(dev, rt, status, D2D_RECT_F {
+                    left: x0 + 100., top: y, right: x1 - 6., bottom: y + 38.,
+                }, 13., FontWeight::Medium, pal.ink, DWRITE_TEXT_ALIGNMENT_TRAILING)?;
                 draw_text_aligned(dev, rt, &format!("{pct}%"), D2D_RECT_F { left: x0 + 6.0, top: y, right: x1, bottom: y + 38.0 }, 29.0, FontWeight::SemiBold, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
                 y += 44.0;
                 unsafe {
                     let track = rt.CreateSolidColorBrush(&d2d_color(pal.hover), None)?;
                     let fill = rt.CreateSolidColorBrush(&d2d_color(pal.accent), None)?;
-                    let bw = (x1 - x0 - 12.0).min(266.0);
+                    let bw = x1 - x0 - 12.;
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x0 + 6.0, top: y, right: x0 + 6.0 + bw, bottom: y + 4.0 }, radiusX: 2.0, radiusY: 2.0 }, &track);
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x0 + 6.0, top: y, right: x0 + 6.0 + bw * (pct as f32 / 100.0), bottom: y + 4.0 }, radiusX: 2.0, radiusY: 2.0 }, &fill);
                 }
@@ -813,19 +898,20 @@ impl BarPanelState {
                     draw_text_aligned(
                         dev,
                         rt,
-                        "正在读取附近的 Wi-Fi 网络…",
-                        D2D_RECT_F { left: x0, top: y + 26.0, right: x1, bottom: y + 54.0 },
+                        if self.wifi_loading { "正在读取附近的 Wi-Fi 网络…" } else { "未发现可用网络，点击刷新重试" },
+                        D2D_RECT_F { left: x0, top: y, right: x1, bottom: sheet.bottom - 12. },
                         13.0,
                         FontWeight::Normal,
                         muted,
                         DWRITE_TEXT_ALIGNMENT_CENTER,
                     )?;
                 }
+                let pitch = ((sheet.bottom - 8. - y) / 7.).min(53.);
                 for (i, n) in nets.iter().take(7).enumerate() {
-                    let r = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 48.0 };
+                    let r = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + pitch - 4. };
                     self.hits.push((BarHit::WifiNetwork(i), r));
                     fill_block(rt, r, &pal)?;
-                    let hv = if self.hovered == Some(BarHit::WifiNetwork(i)) { 1.0 } else { 0.0 };
+                    let hv = self.hover_motion.amount(BarHit::WifiNetwork(i));
                     widgets::draw_tool_button(
                         dev,
                         rt,
@@ -844,9 +930,9 @@ impl BarPanelState {
                     // Every Wi-Fi row gets a crisp 30x30 circular signal-strength icon badge!
                     let badge_r = D2D_RECT_F {
                         left: r.left + 10.0,
-                        top: r.top + 9.0,
+                        top: r.top + (pitch - 34.) * 0.5,
                         right: r.left + 40.0,
-                        bottom: r.top + 39.0,
+                        bottom: r.top + (pitch + 26.) * 0.5,
                     };
                     let badge_col = if n.connected {
                         Rgba::from_argb(0xFF3B_82F6)
@@ -870,7 +956,7 @@ impl BarPanelState {
                         dev,
                         rt,
                         &n.name,
-                        D2D_RECT_F { left: tx, top: r.top + 6.0, right: r.right - 34.0, bottom: r.top + 25.0 },
+                        D2D_RECT_F { left: tx, top: r.top + 3.0, right: r.right - 34.0, bottom: r.top + 22.0 },
                         13.5,
                         FontWeight::Medium,
                         pal.ink,
@@ -882,7 +968,7 @@ impl BarPanelState {
                         dev,
                         rt,
                         &format!("{} · 信号 {}%", n.detail(), n.signal),
-                        D2D_RECT_F { left: tx, top: r.top + 25.0, right: r.right - 34.0, bottom: r.bottom - 5.0 },
+                        D2D_RECT_F { left: tx, top: r.top + 22.0, right: r.right - 34.0, bottom: r.bottom - 5.0 },
                         11.5,
                         FontWeight::Normal,
                         sub,
@@ -917,7 +1003,7 @@ impl BarPanelState {
                     unsafe {
                         rt.DrawText(&gw, &g_fmt, &gr, &gb, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
                     }
-                    y += 53.0;
+                    y += pitch;
                 }
             }
             BarPage::Calendar => {
@@ -968,7 +1054,7 @@ impl BarPanelState {
                     let is_today = (gy, gm, gd) == self.today;
                     let is_sel = (gy, gm, gd) == self.cal_selected;
                     let bg = if is_sel { Some(pal.selection) } else { None };
-                    let hv = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+                    let hv = self.hover_motion.amount(hit);
                     widgets::draw_tool_button(dev, rt, rect, "", 13.0, FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, bg, hv, 9.0)?;
                     if is_today {
                         let ab = unsafe { rt.CreateSolidColorBrush(&d2d_color(pal.accent), None)? };
@@ -1031,7 +1117,8 @@ impl BarPanelState {
                         };
                         self.push_btn(dev, rt, BarHit::TrayItem(orig_idx), rect, "", 12.0, FontWeight::Normal, FontFace::Ui, &pal, None)?;
                         let cx = (rect.left + rect.right) * 0.5;
-                        let cy = (rect.top + rect.bottom) * 0.5;
+                        let cy = (rect.top + rect.bottom) * 0.5
+                            - 1.5 * self.hover_motion.amount(BarHit::TrayItem(orig_idx));
                         let ir = D2D_RECT_F { left: cx - 12.0, top: cy - 12.0, right: cx + 12.0, bottom: cy + 12.0 };
                         if let Some(ref bmp) = item.icon {
                             let ink = dev.ink.borrow_mut().resolve(ir, pal.ink);
@@ -1044,7 +1131,11 @@ impl BarPanelState {
                 }
 
                 // Bottom status label (`TrayStatus` parity: hovered app name / hint)
-                let status_y = sheet.bottom - 12.0 - footer_h + 4.0;
+                let status_y = if items.is_empty() && !self.tray_needs_overflow {
+                    (y + sheet.bottom - 22.) * 0.5
+                } else {
+                    sheet.bottom - 12. - footer_h + 4.
+                };
                 let mut status_col = pal.ink;
                 status_col.a = ((status_col.a as f32) * 0.84).round() as u8;
                 let status_text = if let Some(BarHit::TrayItem(hi)) = self.hovered
@@ -1103,7 +1194,9 @@ impl BarPanelState {
                     };
                     self.push_btn(dev, rt, BarHit::CatalogItem(i), rect, "", 12.0, FontWeight::Normal, FontFace::Ui, &pal, None)?;
                     let cx = (rect.left + rect.right) * 0.5;
-                    let ir = D2D_RECT_F { left: cx - 20.0, top: rect.top + 6.0, right: cx + 20.0, bottom: rect.top + 46.0 };
+                    let lift = self.hover_motion.amount(BarHit::CatalogItem(i)) * 1.5;
+                    let ir = D2D_RECT_F { left: cx - 20. - lift, top: rect.top + 6. - 2. * lift,
+                        right: cx + 20. + lift, bottom: rect.top + 46. };
                     if item.is_folder {
                         vector_art::draw_files_art(&dev.d2d_factory, rt, ir)?;
                     } else if let Some(Some(bmp)) = self.catalog_icons.get(&item.icon_path) {
@@ -1389,7 +1482,7 @@ impl BarPanelState {
         bg: Option<Rgba>,
     ) -> Result<()> {
         self.hits.push((hit, rect));
-        let hv = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+        let hv = self.hover_motion.amount(hit);
         widgets::draw_tool_button(dev, rt, rect, label, font_size, weight, face, pal.ink, pal.hover, bg, hv, 8.0)
     }
 
@@ -1461,9 +1554,18 @@ impl BarPanelState {
         let card = D2D_RECT_F { left: x0, top: y, right: x1, bottom: y + 42.0 };
         self.hits.push((hit, card));
         fill_block(rt, card, pal)?;
-        let hv = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+        let hv = self.hover_motion.amount(hit);
         widgets::draw_tool_button(dev, rt, card, "", 13.0, FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, None, hv, 13.0)?;
-        draw_text_aligned(dev, rt, label, D2D_RECT_F { left: card.left + 14.0, top: card.top, right: card.right - 28.0, bottom: card.bottom }, 13.5, FontWeight::Medium, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        let glyph = match hit {
+            BarHit::OpenPage(BarPage::Wifi) => "\u{E701}",
+            BarHit::OpenPage(BarPage::Power) => "\u{E83F}",
+            BarHit::OpenPage(BarPage::Tray) => "\u{E74A}",
+            _ => "\u{E713}",
+        };
+        let icon = D2D_RECT_F { left: x0 + 8., top: y, right: x0 + 36., bottom: card.bottom };
+        widgets::draw_tool_button(dev, rt, icon, glyph, 16., FontWeight::Normal, FontFace::Symbol,
+            pal.ink, pal.hover, None, 0., 0.)?;
+        draw_text_aligned(dev, rt, label, D2D_RECT_F { left: card.left + 42.0, top: card.top, right: card.right - 28.0, bottom: card.bottom }, 13.5, FontWeight::Medium, pal.ink, DWRITE_TEXT_ALIGNMENT_LEADING)?;
         draw_text_aligned(dev, rt, "›", D2D_RECT_F { left: card.right - 26.0, top: card.top, right: card.right - 10.0, bottom: card.bottom }, 16.0, FontWeight::Normal, pal.ink, DWRITE_TEXT_ALIGNMENT_CENTER)?;
         Ok(y + 48.0)
     }
@@ -1512,6 +1614,7 @@ pub struct DesktopPickerState {
     pub search_rect: D2D_RECT_F,
     pub desktop_items: Vec<(CatalogEntry, Option<IconBitmap>)>,
     pub app_items: Vec<(CatalogEntry, Option<IconBitmap>)>,
+    pub hover_motion: crate::motion_fx::HoverMotion<PickerHit>,
     pub hovered: Option<PickerHit>,
     pub hits: Vec<(PickerHit, D2D_RECT_F)>,
     pub content_anim: ContentSlideAnim,
@@ -1527,6 +1630,7 @@ impl Default for DesktopPickerState {
             search_rect: D2D_RECT_F::default(),
             desktop_items: Vec::new(),
             app_items: Vec::new(),
+            hover_motion: Default::default(),
             hovered: None,
             hits: Vec::new(),
             content_anim: ContentSlideAnim::default(),
@@ -1537,6 +1641,20 @@ impl Default for DesktopPickerState {
 impl DesktopPickerState {
     pub const COLUMNS: usize = 7;
     pub const PAGE_SIZE: usize = 28;
+
+    fn icon_growth(motion: &crate::motion_fx::HoverMotion<PickerHit>, page: &[usize], slot: usize, reduced: bool) -> f32 {
+        if reduced { return 0.; }
+        let strength = |i: usize| motion.amount(PickerHit::Tile(page[i]));
+        let mut weight = strength(slot);
+        for neighbor in [slot.checked_sub(1), slot.checked_add(1), slot.checked_sub(Self::COLUMNS), slot.checked_add(Self::COLUMNS)]
+            .into_iter().flatten().filter(|&i| i < page.len())
+        {
+            if slot / Self::COLUMNS == neighbor / Self::COLUMNS || slot % Self::COLUMNS == neighbor % Self::COLUMNS {
+                weight += 0.25 * strength(neighbor);
+            }
+        }
+        6. * weight.clamp(0., 1.)
+    }
 
     pub fn filtered_indices(&self) -> Vec<usize> {
         let source = if self.desktop_tab {
@@ -1571,6 +1689,23 @@ impl DesktopPickerState {
         high_contrast: bool,
         dark_ink: Option<bool>,
         live_bmp: Option<&ID2D1Bitmap>,
+    ) -> Result<()> {
+        self.render_cached(dev, rt, width, height, prefs, system_light, high_contrast, dark_ink, live_bmp, None, false)
+    }
+
+    pub(crate) fn render_cached(
+        &mut self,
+        dev: &GraphicsDevice,
+        rt: &ID2D1RenderTarget,
+        width: f32,
+        height: f32,
+        prefs: &DesktopPreferences,
+        system_light: bool,
+        high_contrast: bool,
+        dark_ink: Option<bool>,
+        live_bmp: Option<&ID2D1Bitmap>,
+        mut cache: Option<&mut crate::surface::SurfaceBitmapCache>,
+        reduced: bool,
     ) -> Result<()> {
         self.hits.clear();
         let light = prefs.is_light_panel(system_light);
@@ -1705,16 +1840,26 @@ impl DesktopPickerState {
             let bg = if slot == self.selected { Some(pal.selection) } else { None };
             let hit = PickerHit::Tile(orig_idx);
             self.hits.push((hit, cell));
-            let hv = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+            let hv = self.hover_motion.amount(hit);
             widgets::draw_tool_button(dev, rt, cell, "", 14.0, FontWeight::Medium, FontFace::Ui, pal.ink, pal.hover, bg, hv, 18.0)?;
 
             let (ref entry, ref icon) = source[orig_idx];
             let cx = (cell.left + cell.right) * 0.5;
-            let icon_r = D2D_RECT_F { left: cx - 32.0, top: cell.top + 9.0, right: cx + 32.0, bottom: cell.top + 73.0 };
+            let lift = Self::icon_growth(&self.hover_motion, page_items, slot, reduced);
+            let icon_r = D2D_RECT_F { left: cx - 32. - lift, top: cell.top + 9. - 2. * lift,
+                right: cx + 32. + lift, bottom: cell.top + 73. };
             if entry.is_folder {
                 vector_art::draw_files_art(&dev.d2d_factory, rt, icon_r)?;
             } else if let Some(bmp) = icon {
-                draw_icon_bitmap(rt, icon_r, bmp)?;
+                let key = bmp.bgra.as_ptr() as usize as u64;
+                if let Some(bitmap) = cache.as_deref_mut().and_then(|c| c.get_or_upload_icon(rt, key, bmp)) {
+                    unsafe {
+                        rt.DrawBitmap(&bitmap, Some(&icon_r), 1.,
+                            windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                    }
+                } else {
+                    draw_icon_bitmap(rt, icon_r, bmp)?;
+                }
             } else {
                 vector_art::draw_default_art(dev, rt, icon_r, &entry.label)?;
             }
@@ -1762,7 +1907,7 @@ impl DesktopPickerState {
         bg: Option<Rgba>,
     ) -> Result<()> {
         self.hits.push((hit, rect));
-        let hv = if self.hovered == Some(hit) { 1.0 } else { 0.0 };
+        let hv = self.hover_motion.amount(hit);
         widgets::draw_tool_button(dev, rt, rect, label, font_size, weight, face, pal.ink, pal.hover, bg, hv, 8.0)
     }
 
@@ -1946,4 +2091,22 @@ mod tests {
         picker.search.insert_str("code");
         assert_eq!(picker.filtered_indices(), vec![0]);
     }
+}
+
+#[test]
+fn picker_magnification_stays_local_and_reverses() {
+    let page = [31, 54, 77, 12, 48, 36, 89, 99, 81, 25, 45, 2, 9, 76];
+    let mut motion = crate::motion_fx::HoverMotion::default();
+    for _ in 0..80 { motion.step(Some(PickerHit::Tile(89)), 1./120., false); }
+    let growth = |slot, reduced| DesktopPickerState::icon_growth(&motion, &page, slot, reduced);
+    assert_eq!(growth(6, false), 6.);
+    assert_eq!(growth(5, false), 1.5);
+    assert_eq!(growth(13, false), 1.5);
+    assert_eq!(growth(7, false), 0.);
+    assert_eq!(growth(6, true), 0.);
+    motion.step(None, 1./120., false);
+    let amount = DesktopPickerState::icon_growth(&motion, &page, 6, false);
+    assert!(amount > 0. && amount < 6.);
+    for _ in 0..80 { motion.step(None, 1./120., false); }
+    assert_eq!(DesktopPickerState::icon_growth(&motion, &page, 6, false), 0.);
 }

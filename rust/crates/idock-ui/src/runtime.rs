@@ -1,4 +1,10 @@
+mod background_jobs;
+mod display_activity;
 mod stages;
+mod pin_undo;
+pub(crate) mod preferences;
+#[cfg(test)]
+pub(crate) mod resource_lab;
 use idock_core::controls::{
     AppCycle, DockItemKind, LaunchThrottle, WindowHistory, WindowId, classify_drop_paths,
 };
@@ -103,6 +109,7 @@ const TIMER_PREVIEW: usize = 8;
 const TIMER_SWITCH_HOLD: usize = 9;
 const TIMER_TRAY_SKIN: usize = 10;
 const TIMER_PREVIEW_WATCH: usize = 11;
+const TIMER_RECLAIM: usize = 12;
 
 enum IconReq {
     ShellPath { key: String, path: String },
@@ -227,10 +234,10 @@ enum BgCmd {
     ScanApps,
     LoadIcons(Vec<IconReq>),
     CaptureStagePreviews(Vec<StageKey>),
-    LoadCatalogIcons(Vec<String>),
-    ScanStartCatalog,
-    ScanSearch,
-    ScanPickerCatalog,
+    LoadCatalogIcons(std::sync::Weak<()>, Vec<String>),
+    ScanStartCatalog(std::sync::Weak<()>),
+    ScanSearch(std::sync::Weak<()>),
+    ScanPickerCatalog(std::sync::Weak<()>),
     ScanWifi(bool),
     ScanTray,
     ReadAudio,
@@ -246,12 +253,11 @@ enum BgEvent {
     AppsScanned(RunningSnapshot),
     IconsLoaded(Vec<(String, Option<IconBitmap>)>),
     StagePreviewsCaptured(Vec<(StageKey, Option<IconBitmap>)>),
-    CatalogIconsLoaded(Vec<(String, Option<IconBitmap>)>),
-    StartCatalogScanned(Vec<CatalogEntry>),
-    SearchScanned(Vec<CatalogEntry>),
-    PickerDesktopScanned(Vec<CatalogEntry>),
-    PickerAppsScanned(Vec<CatalogEntry>),
-    PickerIconsLoaded { desktop: bool, items: Vec<(String, Option<IconBitmap>)> },
+    CatalogIconsLoaded(std::sync::Weak<()>, Vec<(String, Option<IconBitmap>)>),
+    StartCatalogScanned(std::sync::Weak<()>, Vec<CatalogEntry>),
+    SearchScanned(std::sync::Weak<()>, Vec<CatalogEntry>),
+    PickerDesktopScanned(std::sync::Weak<()>, Vec<CatalogEntry>),
+    PickerAppsScanned(std::sync::Weak<()>, Vec<CatalogEntry>),
     WifiScanned(Vec<WirelessNetwork>),
     TrayScanned { items: Vec<tray::TrayItem>, needs_overflow: bool },
     AudioRead(Option<SoundState>),
@@ -260,7 +266,7 @@ enum BgEvent {
 /// Single reusable background I/O worker thread so Shell/COM/audio/window enumeration
 /// never stalls startup or the UI message loop and never churns transient threads.
 struct BgWorker {
-    tx: Option<mpsc::Sender<BgCmd>>,
+    jobs: std::sync::Arc<background_jobs::Jobs>,
     rx: mpsc::Receiver<BgEvent>,
     handle: Option<JoinHandle<()>>,
     scan_in_flight: bool,
@@ -269,7 +275,8 @@ struct BgWorker {
 
 impl BgWorker {
     fn start(notify_hwnd: isize) -> Self {
-        let (cmd_tx, cmd_rx) = mpsc::channel::<BgCmd>();
+        let jobs = std::sync::Arc::new(background_jobs::Jobs::default());
+        let queue = jobs.clone();
         let (ev_tx, ev_rx) = mpsc::channel::<BgEvent>();
         let handle = thread::Builder::new()
             .name("iDock background".into())
@@ -283,8 +290,8 @@ impl BgWorker {
                         LPARAM(0),
                     );
                 };
-                while let Ok(cmd) = cmd_rx.recv() {
-                    match cmd {
+                loop {
+                    match queue.recv() {
                         BgCmd::Shutdown => break,
                         BgCmd::InitDesktop => {
                             let snapshot = tracker.snapshot();
@@ -332,75 +339,36 @@ impl BgWorker {
                             let _ = ev_tx.send(BgEvent::StagePreviewsCaptured(out));
                             post();
                         }
-                        BgCmd::LoadCatalogIcons(paths) => {
-                            for chunk in paths.chunks(16) {
-                                let mut out = Vec::with_capacity(chunk.len());
-                                for path in chunk {
-                                    let ic = shell_artwork::load_shell_icon(path, 64, 48);
-                                    out.push((path.clone(), ic));
-                                }
-                                let _ = ev_tx.send(BgEvent::CatalogIconsLoaded(out));
-                                post();
+                        BgCmd::LoadCatalogIcons(epoch, paths) => {
+                            let mut out = Vec::with_capacity(paths.len());
+                            for path in paths {
+                                if epoch.strong_count() == 0 { break; }
+                                let ic = shell_artwork::load_shell_icon(&path, 64, 48);
+                                out.push((path, ic));
                             }
-                        }
-                        BgCmd::ScanSearch => {
-                            let _ = ev_tx.send(BgEvent::SearchScanned(programs::search_catalog()));
+                            let _ = ev_tx.send(BgEvent::CatalogIconsLoaded(epoch, out));
                             post();
                         }
-                        BgCmd::ScanStartCatalog => {
+                        BgCmd::ScanSearch(epoch) => {
+                            if epoch.strong_count() == 0 { continue; }
+                            let _ = ev_tx.send(BgEvent::SearchScanned(epoch, programs::search_catalog()));
+                            post();
+                        }
+                        BgCmd::ScanStartCatalog(epoch) => {
+                            if epoch.strong_count() == 0 { continue; }
                             let list = programs::scan_installed_programs();
-                            let paths: Vec<String> = list
-                                .iter()
-                                .filter(|e| !e.is_folder && !e.icon_path.is_empty())
-                                .map(|e| e.icon_path.clone())
-                                .collect();
-                            let _ = ev_tx.send(BgEvent::StartCatalogScanned(list));
+                            let _ = ev_tx.send(BgEvent::StartCatalogScanned(epoch, list));
                             post();
-                            for chunk in paths.chunks(16) {
-                                let mut out = Vec::with_capacity(chunk.len());
-                                for path in chunk {
-                                    let ic = shell_artwork::load_shell_icon(path, 64, 48);
-                                    out.push((path.clone(), ic));
-                                }
-                                let _ = ev_tx.send(BgEvent::CatalogIconsLoaded(out));
-                                post();
-                            }
                         }
-                        BgCmd::ScanPickerCatalog => {
+                        BgCmd::ScanPickerCatalog(epoch) => {
+                            if epoch.strong_count() == 0 { continue; }
                             let desktop = programs::scan_desktop_items();
-                            let d_paths: Vec<String> = desktop
-                                .iter()
-                                .filter(|e| !e.is_folder && !e.icon_path.is_empty())
-                                .map(|e| e.icon_path.clone())
-                                .collect();
-                            let _ = ev_tx.send(BgEvent::PickerDesktopScanned(desktop));
+                            let _ = ev_tx.send(BgEvent::PickerDesktopScanned(epoch.clone(), desktop));
                             post();
+                            if epoch.strong_count() == 0 { continue; }
                             let apps = programs::scan_installed_programs();
-                            let a_paths: Vec<String> = apps
-                                .iter()
-                                .filter(|e| !e.is_folder && !e.icon_path.is_empty())
-                                .map(|e| e.icon_path.clone())
-                                .collect();
-                            let _ = ev_tx.send(BgEvent::PickerAppsScanned(apps));
+                            let _ = ev_tx.send(BgEvent::PickerAppsScanned(epoch, apps));
                             post();
-                            for chunk in d_paths.chunks(16) {
-                                let mut out = Vec::with_capacity(chunk.len());
-                                for path in chunk {
-                                    let ic = shell_artwork::load_shell_icon(path, 64, 48);
-                                    out.push((path.clone(), ic));
-                                }
-                                let _ = ev_tx.send(BgEvent::PickerIconsLoaded { desktop: true, items: out });
-                                post();
-                            }
-                            for chunk in a_paths.chunks(16) {
-                                let mut out = Vec::with_capacity(chunk.len());
-                                for path in chunk {
-                                    let ic = shell_artwork::load_shell_icon(path, 64, 48);
-                                    out.push((path.clone(), ic));
-                                }
-                                let _ = ev_tx.send(BgEvent::PickerIconsLoaded { desktop: false, items: out });
-                                post();
-                            }
                         }
                         BgCmd::ScanWifi(rescan) => {
                             let nets = NetworkAccess::open()
@@ -425,7 +393,7 @@ impl BgWorker {
             })
             .expect("spawn background worker");
         Self {
-            tx: Some(cmd_tx),
+            jobs,
             rx: ev_rx,
             handle: Some(handle),
             scan_in_flight: false,
@@ -434,9 +402,7 @@ impl BgWorker {
     }
 
     fn send(&self, cmd: BgCmd) {
-        if let Some(ref tx) = self.tx {
-            let _ = tx.send(cmd);
-        }
+        self.jobs.send(cmd);
     }
 
     fn request_tray_scan(&mut self) {
@@ -456,9 +422,7 @@ impl BgWorker {
 
 impl Drop for BgWorker {
     fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(BgCmd::Shutdown);
-        }
+        self.jobs.send(BgCmd::Shutdown);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -501,7 +465,7 @@ struct CachedFrame {
     width: u32,
     height: u32,
     luminance: f64,
-    pixels: std::rc::Rc<Vec<u32>>,
+    pixels: std::sync::Arc<idock_glass::buffers::FramePixels>,
 }
 
 struct MonitorHost {
@@ -561,6 +525,16 @@ impl PopupWindow {
     }
 }
 
+fn picker_glass_rect(bounds: PixelRect, s: f64) -> PixelRect {
+    let wd = bounds.width() as f64 / s;
+    let hd = bounds.height() as f64 / s;
+    let pw = (wd - 48.0).clamp(360.0, 900.0);
+    let ph = (hd - 48.0).clamp(320.0, 640.0);
+    let left = bounds.left + ((wd - pw) * 0.5 * s).round() as i32;
+    let top = bounds.top + ((hd - ph) * 0.5 * s).round() as i32;
+    PixelRect::new(left, top, left + (pw * s).round() as i32, top + (ph * s).round() as i32)
+}
+
 struct DockPressState {
     mon_idx: usize,
     slot_idx: usize,
@@ -572,6 +546,8 @@ struct DockPressState {
 
 pub(crate) mod island;
 struct HostState {
+    preferences: Option<preferences::Window>,
+    pin_undo: pin_undo::PinUndo,
     opts: RunOptions,
     islands: island::Islands,
     dev: GraphicsDevice,
@@ -579,19 +555,27 @@ struct HostState {
     prefs: DesktopPreferences,
     monitors: Vec<MonitorHost>,
     hwnd_roles: HashMap<isize, WindowRole>,
+    activity: display_activity::Activity,
     glass_worker: LiveGlassWorker,
     glass_frames: HashMap<SurfaceId, CachedFrame>,
     glass_gen: u64,
+    retired_in_flight: HashSet<SurfaceId>,
     first_glass_logged: bool,
+    startup_reclaimed: bool,
     bg_worker: BgWorker,
     desktop_events: Option<DesktopEvents>,
     icon_cache: HashMap<String, Option<IconBitmap>>,
     icon_pending: HashSet<String>,
+    icon_retry_at: HashMap<String, i64>,
     stage_preview_cache: HashMap<StageKey, IconBitmap>,
     stage_preview_pending: HashSet<StageKey>,
     stage_retry_at: HashMap<StageKey, i64>,
     last_active_app_id: Option<String>,
     cached_programs: Vec<CatalogEntry>,
+    cached_desktop: Vec<CatalogEntry>,
+    picker_icons: HashMap<String, Option<IconBitmap>>,
+    catalog_busy: bool,
+    catalog_epoch: std::sync::Arc<()>,
     last_dock_signature: u64,
     last_bar_signature: u64,
     last_cursor: (i32, i32),
@@ -659,6 +643,8 @@ thread_local! {
 /// Reliably grants foreground + Win32 keyboard/IME focus to an activatable popup launched from
 /// our `WS_EX_NOACTIVATE` Dock or MenuBar (`AttachThreadInput` around `SetForegroundWindow` + `SetFocus`).
 fn activate_popup_for_input(hwnd: HWND) {
+    #[cfg(test)]
+    if resource_lab::passive() { return; }
     unsafe {
         let fg = GetForegroundWindow();
         let cur_tid = GetCurrentThreadId();
@@ -675,6 +661,20 @@ fn activate_popup_for_input(hwnd: HWND) {
         if attached {
             let _ = AttachThreadInput(cur_tid, fg_tid, false);
         }
+    }
+}
+
+fn show_panel(hwnd: HWND, focus_edit: bool) {
+    #[cfg(test)]
+    if resource_lab::passive() {
+        unsafe { let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE); }
+        return;
+    }
+    unsafe { let _ = ShowWindow(hwnd, SW_SHOW); }
+    if focus_edit {
+        activate_popup_for_input(hwnd);
+    } else {
+        unsafe { let _ = SetForegroundWindow(hwnd); }
     }
 }
 
@@ -699,6 +699,10 @@ fn create_transparent_hwnd(
         let _ = RegisterClassW(&wc);
     }
     let mut ex = WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0;
+    #[cfg(test)]
+    if resource_lab::passive() {
+        ex |= WS_EX_NOACTIVATE.0 | windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT.0;
+    }
     if !activatable {
         ex |= WS_EX_NOACTIVATE.0;
     }
@@ -776,6 +780,28 @@ fn run_sample_window(tag: &str) -> i32 {
     0
 }
 
+fn load_preferences(
+    mut store: Option<PreferencesStore>,
+    volatile: bool,
+) -> (DesktopPreferences, Option<PreferencesStore>) {
+    let prefs = store.as_mut().map(PreferencesStore::load).unwrap_or_default();
+    (prefs, if volatile { None } else { store })
+}
+
+#[test]
+fn volatile_preferences_discards_writer_after_loading() {
+    let path = std::env::temp_dir().join(format!("idock-volatile-{}.json", std::process::id()));
+    let fixture = DesktopPreferences { low_memory: true, ..Default::default() };
+    assert!(!path.exists());
+    assert!(PreferencesStore::new(&path).save(&fixture));
+    let (prefs, writer) = load_preferences(Some(PreferencesStore::new(&path)), true);
+    let (_, regular) = load_preferences(Some(PreferencesStore::new(&path)), false);
+    std::fs::remove_file(path).unwrap();
+    assert!(prefs.low_memory);
+    assert!(writer.is_none());
+    assert!(regular.is_some());
+}
+
 pub fn run_app(opts: RunOptions) -> i32 {
     if opts.timing {
         clock::enable_timing();
@@ -809,15 +835,18 @@ pub fn run_app(opts: RunOptions) -> i32 {
         }
     }
 
-    let mut store = if opts.preview || opts.probe {
+    let store = if opts.preview || opts.probe {
         None
     } else {
         Some(PreferencesStore::user())
     };
-    let prefs = store
-        .as_mut()
-        .map(|s| s.load())
-        .unwrap_or_default();
+    // Never redirect LOCALAPPDATA: apps launched from the Dock inherit it.
+    let (prefs, store) = load_preferences(
+        store,
+        std::env::args_os().any(|arg| arg == "--volatile-preferences"),
+    );
+    #[cfg(test)]
+    let prefs = resource_lab::configure(prefs);
     let low_memory = opts.low_memory || prefs.low_memory;
     clock::mark("software-composition", i64::from(low_memory));
 
@@ -987,6 +1016,8 @@ pub fn run_app(opts: RunOptions) -> i32 {
     );
 
     let mut host = HostState {
+        preferences: None,
+        pin_undo: Default::default(),
         islands: island::Islands::default(),
         opts: opts.clone(),
         dev,
@@ -995,19 +1026,27 @@ pub fn run_app(opts: RunOptions) -> i32 {
         rails: (0..monitors.len()).map(|_| stages::Rail::default()).collect(),
         monitors,
         hwnd_roles,
+        activity: display_activity::Activity::register(main_hwnd),
         glass_worker: LiveGlassWorker::with_notify(None, Some((main_raw, WM_APP_GLASS_READY))),
         glass_frames: HashMap::new(),
         glass_gen: 0,
+        retired_in_flight: HashSet::new(),
         first_glass_logged: false,
+        startup_reclaimed: false,
         bg_worker: BgWorker::start(main_raw),
         desktop_events: Some(desktop_events),
         icon_cache: HashMap::new(),
         icon_pending: HashSet::new(),
+        icon_retry_at: HashMap::new(),
         stage_preview_cache: HashMap::new(),
         stage_preview_pending: HashSet::new(),
         stage_retry_at: HashMap::new(),
         last_active_app_id: None,
         cached_programs: Vec::new(),
+        cached_desktop: Vec::new(),
+        picker_icons: HashMap::new(),
+        catalog_busy: false,
+        catalog_epoch: Default::default(),
         last_dock_signature: 0,
         last_bar_signature: 0,
         last_cursor: (i32::MIN, i32::MIN),
@@ -1081,10 +1120,6 @@ pub fn run_app(opts: RunOptions) -> i32 {
         host.app_tray = Some(AppTrayIcon::register(main_hwnd.0 as isize));
     }
 
-    // Submit the first live-glass capture IMMEDIATELY so the worker thread samples and blurs
-    // in parallel while we create swapchains / paint initial surfaces on the UI thread!
-    host.submit_glass_sample();
-
     // Show Dock and MenuBar windows and paint initial frame
     for i in 0..host.monitors.len() {
         let dh = host.monitors[i].dock_hwnd;
@@ -1104,6 +1139,8 @@ pub fn run_app(opts: RunOptions) -> i32 {
     host.bg_worker.send(BgCmd::InitDesktop);
     host.check_coverage();
     host.update_islands();
+    // Don't create a capture device for covered docks and solid maximized bars.
+    host.submit_glass_sample();
 
     unsafe {
         let _ = SetTimer(Some(main_hwnd), TIMER_GLASS, 40, None);
@@ -1115,6 +1152,15 @@ pub fn run_app(opts: RunOptions) -> i32 {
 
     HOST.with(|cell| *cell.borrow_mut() = Some(host));
 
+    // One-shot only while animating. A regular message timeout can round
+    // 7ms up to 15.6ms when no other process requests a shorter clock tick.
+    use windows::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW,
+        SetWaitableTimer, TIMER_ALL_ACCESS,
+    };
+    let frame_timer = unsafe {
+        CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).ok()
+    };
     // Hybrid zero-idle / high-precision 120Hz animation loop:
     // - When completely idle (`!anim_running`): blocks in `GetMessageW` (0% CPU).
     // - When ANY spring, click bounce, panel fade/scale, dock slide, or flight animation is active:
@@ -1123,11 +1169,15 @@ pub fn run_app(opts: RunOptions) -> i32 {
     let mut msg = MSG::default();
     let mut quit = false;
     while !quit {
+        #[cfg(test)]
+        resource_lab::step();
+        #[cfg(test)]
+        preferences::tests::step();
         let animating = HOST.with(|cell| cell.borrow().as_ref().is_some_and(|h| {
             if let Some(hooks) = &h.input_hooks {
                 hooks.watch_panels(h.watching_panels());
             }
-            h.anim_running
+            h.anim_running && !h.activity.paused()
         }));
         if !animating {
             let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -1135,6 +1185,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
                 break;
             }
             unsafe {
+                if preferences::native::translate(&msg) { continue; }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1146,6 +1197,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
                     break;
                 }
                 unsafe {
+                    if preferences::native::translate(&msg) { continue; }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -1163,9 +1215,13 @@ pub fn run_app(opts: RunOptions) -> i32 {
             });
             if wait_ms > 0 {
                 unsafe {
+                    let due = -i64::from(wait_ms) * 10_000;
+                    let armed = frame_timer.as_ref().filter(|timer| {
+                        SetWaitableTimer(**timer, &due, 0, None, None, false).is_ok()
+                    });
                     let _ = MsgWaitForMultipleObjectsEx(
-                        None,
-                        wait_ms,
+                        armed.map(std::slice::from_ref),
+                        if armed.is_some() { 32 } else { wait_ms },
                         QS_ALLINPUT,
                         MWMO_INPUTAVAILABLE,
                     );
@@ -1173,6 +1229,8 @@ pub fn run_app(opts: RunOptions) -> i32 {
             }
         }
     }
+
+    if let Some(timer) = frame_timer { unsafe { let _ = CloseHandle(timer); } }
 
     // Guaranteed clean teardown: stop timers, restore taskbar via TaskbarGuard drop, free GPU/D2D.
     HOST.with(|cell| {
@@ -1190,6 +1248,7 @@ pub fn run_app(opts: RunOptions) -> i32 {
 
 impl HostState {
     fn teardown(&mut self) {
+        self.activity.unregister(self.main_hwnd);
         unsafe {
             let _ = KillTimer(Some(self.main_hwnd), TIMER_GLASS);
             let _ = KillTimer(Some(self.main_hwnd), TIMER_TICK);
@@ -1200,9 +1259,11 @@ impl HostState {
             let _ = KillTimer(Some(self.main_hwnd), TIMER_PREVIEW);
             let _ = KillTimer(Some(self.main_hwnd), TIMER_SWITCH_HOLD);
             let _ = KillTimer(Some(self.main_hwnd), TIMER_TRAY_SKIN);
+            let _ = KillTimer(Some(self.main_hwnd), TIMER_RECLAIM);
             let _ = KillTimer(Some(self.main_hwnd), TIMER_PREVIEW_WATCH);
             let _ = UnregisterHotKey(Some(self.main_hwnd), RESCUE_HOTKEY_ID);
         }
+        self.preferences = None;
         self.desktop_events = None;
         self.rails.clear();
         self.flight = None;
@@ -1265,6 +1326,7 @@ impl HostState {
                     );
                 });
                 self.tray_service = Some(ts);
+                self.sync_inline_tray();
             }
             self.shell_hook = Some(ShellHook::register(self.main_hwnd.0 as isize));
             self.guard = Some(guard);
@@ -1280,6 +1342,7 @@ impl HostState {
     fn disable_replacement(&mut self) {
         self.shell_hook = None;
         self.tray_service = None;
+        self.sync_inline_tray();
         if let Some(mut guard) = self.guard.take() {
             guard.stop();
         }
@@ -1429,6 +1492,20 @@ impl HostState {
             &self.imported_pins,
         );
 
+        if !self.icon_cache.is_empty() {
+            let now = clock::tick_ms();
+            let apps: HashSet<&str> = self.running_apps.iter().chain(&self.recent_apps)
+                .map(|app| app.exe_path.as_deref().unwrap_or(&app.id))
+                .collect();
+            let pins: HashSet<&str> = saved.iter().filter_map(|pin| pin.path.as_deref()).collect();
+            self.icon_cache.retain(|key, bitmap| {
+                let live = key.strip_prefix("app:").is_some_and(|path| apps.contains(path))
+                    || key.strip_prefix("shell:").is_some_and(|path| pins.contains(path));
+                live && (bitmap.is_some() || self.icon_retry_at.get(key).is_some_and(|t| now < *t))
+            });
+            self.icon_retry_at.retain(|key, _| self.icon_cache.contains_key(key));
+        }
+
         for pin in &saved {
             let (label, icon, kind) = if pin.id == "Files" {
                 ("文件资源管理器".to_string(), None, DockItemKind::Application)
@@ -1544,7 +1621,9 @@ impl HostState {
 
         // Append up to 3 recently used unpinned apps (`DockWindow.Pins.cs` parity)
         if self.prefs.recent_apps {
+            let mut shown = 0;
             for app in &self.recent_apps {
+                if shown == 3 { break; }
                 let already = items.iter().any(|it| {
                     self.pin_matches_app(&it.id, app)
                         || saved.iter().any(|p| {
@@ -1558,6 +1637,7 @@ impl HostState {
                 if already {
                     continue;
                 }
+                shown += 1;
                 let key = format!("app:{}", app.exe_path.as_deref().unwrap_or(&app.id));
                 let icon = self.icon_cache.get(&key).cloned().flatten();
                 items.push(DockIconItem {
@@ -1572,6 +1652,13 @@ impl HostState {
                     activity: Activity::default(),
                 });
             }
+            // Keep active apps until they exit, plus exactly the unpinned recent entries.
+            self.recent_apps.retain(|app| {
+                items.iter().rev().take(shown).any(|it| it.id.eq_ignore_ascii_case(&app.id))
+                    || self.running_apps.iter().any(|a| a.id.eq_ignore_ascii_case(&app.id))
+            });
+        } else {
+            self.recent_apps.clear();
         }
 
         if !missing_reqs.is_empty() {
@@ -1585,8 +1672,9 @@ impl HostState {
             it.id.hash(&mut h);
             it.display_name.hash(&mut h);
             it.running.hash(&mut h);
+            it.is_recent.hash(&mut h);
             it.active.hash(&mut h);
-            it.icon.is_some().hash(&mut h);
+            it.icon.as_ref().map(|icon| icon.bgra.as_ptr()).hash(&mut h);
             it.activity.unread.hash(&mut h);
             it.activity.percent.hash(&mut h);
         }
@@ -1687,8 +1775,8 @@ impl HostState {
                 }
             }
         }
-        self.stage_retry_at.retain(|h, _| live_hwnds.contains(h));
-        self.stage_preview_cache.retain(|h, _| live_hwnds.contains(h));
+        self.stage_retry_at.retain(|h, _| self.prefs.stage_manager && live_hwnds.contains(h));
+        self.stage_preview_cache.retain(|h, _| self.stage_retry_at.contains_key(h));
 
         let live_ids: Vec<WindowId> = self
             .running_apps
@@ -1742,6 +1830,7 @@ impl HostState {
         }
         if self.prefs.recent_apps {
             if let Some(ref app) = active_app
+                && !self.recent_apps.first().is_some_and(|a| a.id.eq_ignore_ascii_case(&app.id))
                 && app.exe_path.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with(".exe"))
             {
                 self.recent_apps.retain(|x| !x.id.eq_ignore_ascii_case(&app.id));
@@ -1749,9 +1838,6 @@ impl HostState {
                 rec.windows.clear();
                 rec.active = false;
                 self.recent_apps.insert(0, rec);
-                if self.recent_apps.len() > 3 {
-                    self.recent_apps.truncate(3);
-                }
             }
         } else {
             self.recent_apps.clear();
@@ -1830,6 +1916,9 @@ impl HostState {
                         if ic.is_some() {
                             any_some = true;
                         }
+                        if ic.is_none() {
+                            self.icon_retry_at.insert(key.clone(), clock::tick_ms() + 60_000);
+                        }
                         self.icon_cache.insert(key, ic);
                     }
                     if any_some {
@@ -1892,29 +1981,41 @@ impl HostState {
                     if updated { self.invalidate_stage_images(); }
                     stage_dirty |= updated;
                 }
-                BgEvent::CatalogIconsLoaded(loaded) => {
-                    if self.bar_win.visible {
-                        let mut changed = false;
-                        for (path, ic) in loaded {
-                            if ic.is_some() {
-                                changed = true;
+                BgEvent::CatalogIconsLoaded(epoch, loaded) => {
+                    self.catalog_busy = false;
+                    if self.picker_win.visible && !self.picker_win.closing {
+                        if epoch.strong_count() > 0 {
+                            self.picker_icons.extend(loaded);
+                            for (entry, icon) in self.picker_state.desktop_items.iter_mut()
+                                .chain(&mut self.picker_state.app_items)
+                            {
+                                if icon.is_none() {
+                                    *icon = self.picker_icons.get(&entry.icon_path).cloned().flatten();
+                                }
                             }
-                            self.bar_state.catalog_icons.insert(path, ic);
-                        }
-                        if changed {
                             self.paint_visible_popups();
+                        } else {
+                            self.load_visible_icons();
+                        }
+                    } else if self.bar_win.visible && !self.bar_win.closing {
+                        if epoch.strong_count() > 0 {
+                            self.bar_state.catalog_icons.extend(loaded);
+                            self.paint_visible_popups();
+                        } else {
+                            self.load_visible_icons();
                         }
                     }
                 }
-                BgEvent::SearchScanned(items) => {
+                BgEvent::SearchScanned(epoch, items) => {
+                    if epoch.strong_count() == 0 { continue; }
                     if self.bar_win.visible && self.bar_state.page == BarPage::Search {
                         self.bar_state.catalog_items = items;
                         self.bar_state.catalog_loading = false;
                         self.paint_visible_popups();
-                        self.load_search_icons();
                     }
                 }
-                BgEvent::StartCatalogScanned(items) => {
+                BgEvent::StartCatalogScanned(epoch, items) => {
+                    if epoch.strong_count() == 0 { continue; }
                     self.cached_programs = items.clone();
                     if self.bar_win.visible
                         && self.bar_state.page == BarPage::Start
@@ -1924,59 +2025,51 @@ impl HostState {
                         self.paint_visible_popups();
                     }
                 }
-                BgEvent::PickerDesktopScanned(items) => {
+                BgEvent::PickerDesktopScanned(epoch, items) => {
+                    if epoch.strong_count() == 0 { continue; }
                     if self.picker_win.visible {
+                        self.cached_desktop = items.iter().take(DesktopPickerState::PAGE_SIZE).cloned().collect();
                         self.picker_state.desktop_items =
-                            items.into_iter().map(|e| (e, None)).collect();
+                            items.into_iter().map(|e| {
+                                let icon = self.picker_icons.get(&e.icon_path).cloned().flatten();
+                                (e, icon)
+                            }).collect();
                         self.paint_visible_popups();
                     }
                 }
-                BgEvent::PickerAppsScanned(items) => {
+                BgEvent::PickerAppsScanned(epoch, items) => {
+                    if epoch.strong_count() == 0 { continue; }
                     self.cached_programs = items.clone();
                     if self.picker_win.visible {
                         self.picker_state.app_items =
-                            items.into_iter().map(|e| (e, None)).collect();
+                            items.into_iter().map(|e| {
+                                let icon = self.picker_icons.get(&e.icon_path).cloned().flatten();
+                                (e, icon)
+                            }).collect();
                         self.paint_visible_popups();
                     }
                 }
-                BgEvent::PickerIconsLoaded { desktop, items } => {
-                    if self.picker_win.visible {
-                        let list = if desktop {
-                            &mut self.picker_state.desktop_items
-                        } else {
-                            &mut self.picker_state.app_items
-                        };
-                        let mut changed = false;
-                        for (path, ic) in items {
-                            if ic.is_some() {
-                                for (entry, slot) in list.iter_mut() {
-                                    if entry.icon_path == path {
-                                        *slot = ic.clone();
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                        if changed {
-                            self.paint_visible_popups();
-                        }
-                    }
-                }
+
                 BgEvent::WifiScanned(nets) => {
                     if self.bar_win.visible && self.bar_state.page == BarPage::Wifi {
+                        self.bar_state.wifi_loading = false;
                         self.bar_state.networks = nets;
                         self.paint_visible_popups();
                     }
                 }
                 BgEvent::TrayScanned { items, needs_overflow } => {
                     self.bg_worker.tray_scan_in_flight = false;
-                    if self.tray_panel_open() {
+                    if self.tray_panel_open() || self.monitors.iter().any(|m| m.bar_state.tray_expanded) {
                         let live = self
                             .tray_service
                             .as_ref()
                             .map(|ts| ts.snapshot())
                             .unwrap_or_default();
                         let merged = tray::merge_tray_items(items, live);
+                        if self.monitors.iter().any(|m| m.bar_state.tray_expanded) {
+                            self.set_inline_tray(merged.clone());
+                        }
+                        if !self.tray_panel_open() { continue; }
                         let overflow = self.tray_service.is_none() && needs_overflow;
                         if !self.bar_state.tray_loading
                             && self.bar_state.tray_needs_overflow == overflow
@@ -2095,6 +2188,23 @@ impl HostState {
         true
     }
 
+    fn set_inline_tray(&mut self, mut items: Vec<tray::TrayItem>) {
+        items.retain(|item| item.icon.is_some() && (item.target.callable() || item.uia.is_some()));
+        let icons: std::sync::Arc<[_]> = items.into();
+        for idx in 0..self.monitors.len() {
+            let bar = &mut self.monitors[idx].bar_state;
+            let count = icons.len();
+            if bar.tray_count == count && (!bar.tray_expanded || bar.inline_tray == icons) { continue; }
+            bar.tray_count = count;
+            if bar.tray_expanded { bar.inline_tray = icons.clone(); }
+            self.paint_menu_bar(idx);
+        }
+    }
+
+    fn sync_inline_tray(&mut self) {
+        self.set_inline_tray(self.tray_service.as_ref().map(|ts| ts.snapshot()).unwrap_or_default());
+    }
+
     fn tray_panel_open(&self) -> bool {
         self.bar_win.visible && !self.bar_win.closing && self.bar_state.page == BarPage::Tray
     }
@@ -2110,9 +2220,11 @@ impl HostState {
     /// by `WM_MOUSEMOVE`!). Returns wait milliseconds for `MsgWaitForMultipleObjectsEx`, or 0 when idle.
     fn step_all_animations(&mut self) -> u32 {
         let elapsed = self.last_anim.elapsed();
-        if elapsed < Duration::from_millis(6) {
-            return (7u128.saturating_sub(elapsed.as_millis())).max(1) as u32;
+        if elapsed < Duration::from_millis(7) {
+            return (8u128.saturating_sub(elapsed.as_millis())).max(1) as u32;
         }
+        #[cfg(test)]
+        let _frame = resource_lab::Frame::start(elapsed);
         let dt = elapsed.as_secs_f64().min(0.05);
         self.last_anim = Instant::now();
         let now_ms = clock::tick_ms();
@@ -2130,12 +2242,16 @@ impl HostState {
                     let dh = self.monitors[i].dock_hwnd;
                     unsafe { let _ = ShowWindow(dh, SW_HIDE); }
                     self.monitors[i].dock_surface.release_graphics();
-                    self.glass_frames.remove(&((i as u64) * 10 + 1));
-                    self.glass_frames.remove(&((i as u64) * 10 + 2));
+                    self.retire_glass((i as u64) * 10 + 1);
+                    self.retire_glass((i as u64) * 10 + 2);
                 }
                 any_active |= spring_moving || self.monitors[i].dock_anim.active;
             }
-            if self.monitors[i].bar_anim.active || self.monitors[i].bar_closing {
+            let monitor = &mut self.monitors[i];
+            let menu_hover = monitor.bar_visible
+                && monitor.bar_state.hover_motion.step(monitor.bar_state.hovered, dt, reduced);
+            any_active |= menu_hover;
+            if menu_hover || self.monitors[i].bar_anim.active || self.monitors[i].bar_closing {
                 self.paint_menu_bar(i);
                 let pose = self.monitors[i].bar_anim.sample();
                 if pose.finished_close && !self.monitors[i].bar_visible {
@@ -2146,7 +2262,7 @@ impl HostState {
                     if let Some(ref mut s) = self.monitors[i].bar_surface {
                         s.release_graphics();
                     }
-                    self.glass_frames.remove(&((i as u64) * 10 + 3));
+                    self.retire_glass((i as u64) * 10 + 3);
                 }
                 any_active |= self.monitors[i].bar_anim.active;
             }
@@ -2154,7 +2270,26 @@ impl HostState {
 
         // 2. Popup transitions (`PanelMotion`, `PickerAnim`, `Gallery` fade / `Stage` slide,
         //    in-panel `ContentSlideAnim`, and macOS `Switch` sliding selection squircle!)
-        let mut need_popup_paint = false;
+        // Advance all visible controls even when another window is already animating.
+        let mut controls = false;
+        if self.settings_win.visible {
+            controls |= self.settings_state.step_controls(dt, reduced);
+            controls |= self.settings_state.hover_motion.step(self.settings_state.hovered, dt, reduced);
+        }
+        if self.bar_win.visible {
+            controls |= self.bar_state.hover_motion.step(self.bar_state.hovered, dt, reduced);
+        }
+        if self.picker_win.visible {
+            controls |= self.picker_state.hover_motion.step(self.picker_state.hovered, dt, reduced);
+        }
+        if self.context_win.visible {
+            controls |= self.context_state.hover_motion.step(self.context_state.hovered, dt, reduced);
+        }
+        if self.gallery_win.visible {
+            controls |= self.gallery_state.hover_motion.step(self.gallery_state.hovered, dt, reduced);
+        }
+        any_active |= controls;
+        let mut need_popup_paint = controls;
         if self.settings_win.visible
             && (self.settings_win.anim.active || self.settings_state.content_anim.active)
         {
@@ -2190,7 +2325,7 @@ impl HostState {
         // Finalize any completed close animations -> hide & release GPU memory immediately!
         if self.settings_win.closing && !self.settings_win.anim.active {
             self.settings_win.hide_and_release();
-            self.glass_frames.remove(&1001);
+            self.retire_glass(1001);
         }
         if self.bar_win.closing && !self.bar_win.anim.active {
             self.finish_close_bar_panel();
@@ -2224,13 +2359,24 @@ impl HostState {
             }
         }
 
-        any_active |= self.animate_stages();
+        any_active |= self.animate_stages(dt);
         any_active |= self.islands.animate(&self.dev, dt, reduced);
+        for idx in 0..self.monitors.len() {
+            let expanded = self.islands.expanded_on(idx);
+            if self.monitors[idx].bar_state.island_expanded != expanded {
+                self.monitors[idx].bar_state.island_expanded = expanded;
+                self.paint_menu_bar(idx);
+            }
+        }
         self.anim_running = any_active;
-        if any_active { 7 } else { 0 }
+        if any_active { 8u128.saturating_sub(self.last_anim.elapsed().as_millis()).max(1) as u32 } else { 0 }
     }
 
     fn paint_dock(&mut self, idx: usize) {
+        let m = &self.monitors[idx];
+        if !m.dock_exposed && !m.dock_anim.active {
+            return;
+        }
         let now_ms = clock::tick_ms();
         let surf_id = (idx as u64) * 10 + 1;
         let dot_id = (idx as u64) * 10 + 2;
@@ -2270,8 +2416,15 @@ impl HostState {
     }
 
     fn paint_menu_bar(&mut self, idx: usize) {
+        self.paint_bar_if_needed(idx, false);
+    }
+
+    fn paint_bar_if_needed(&mut self, idx: usize, contrast_only: bool) {
         let frame = self.glass_frames.get(&((idx as u64) * 10 + 3));
         let m = &mut self.monitors[idx];
+        if !m.bar_visible && !m.bar_closing {
+            return;
+        }
         let (Some(bh), Some(surf)) = (m.bar_hwnd, m.bar_surface.as_mut()) else {
             return;
         };
@@ -2285,7 +2438,14 @@ impl HostState {
         let dev = &self.dev;
         let state = &mut m.bar_state;
         if let Some(frame) = frame {
-            state.update_local_contrast(dev, width_dip, &frame.pixels, frame.width as usize, frame.height as usize);
+            let changed = if idock_glass::capture::legacy_capture() {
+                state.refresh_contrast(dev, width_dip, &frame.pixels, frame.width as usize, frame.height as usize)
+            } else {
+                state.refresh_visible_contrast(dev, width_dip, &frame.pixels, frame.width as usize, frame.height as usize)
+            };
+            if contrast_only && !changed && !m.bar_anim.active && surf.size() == (w, h) {
+                return;
+            }
         }
         let anim = &mut m.bar_anim;
         let split = 1. - anim.sample().opacity;
@@ -2335,6 +2495,7 @@ impl HostState {
             let dev = &self.dev;
             let prefs = &self.prefs;
             let dark_ink = frame.map(|f| panel_uses_dark_ink(prefs.finish == Finish::Frost, f.luminance, None));
+            self.bar_state.timer_block=self.islands.timer_block(self.bar_win.monitor_idx);
             let state = &mut self.bar_state;
             let anim = &mut self.bar_win.anim;
             let (left, top, right, bottom) = (14., 9., wd - 14., hd - 17.);
@@ -2351,7 +2512,7 @@ impl HostState {
                 });
             });
             dev.ink.borrow_mut().background = None;
-            if self.bar_state.page == BarPage::Search { self.load_search_icons(); }
+            self.load_visible_icons();
         }
         if self.picker_win.visible {
             let frame = self.glass_frames.get(&1004);
@@ -2375,10 +2536,11 @@ impl HostState {
                     cache.get_or_upload_glass(rt, 1004, f.generation, f.width, f.height, &f.pixels)
                 });
                 let _ = paint_with_motion(rt, wd, hd, anim, |rt| {
-                    state.render(dev, rt, wd, hd, prefs, sys_light, false, dark_ink, lb.as_ref())
+                    state.render_cached(dev, rt, wd, hd, prefs, sys_light, false, dark_ink, lb.as_ref(), Some(cache), self.opts.reduce_motion)
                 });
             });
             dev.ink.borrow_mut().background = None;
+            self.load_visible_icons();
         }
         if self.gallery_win.visible {
             let frame = self.glass_frames.get(&1005);
@@ -2458,10 +2620,23 @@ impl HostState {
         }
     }
 
-    fn submit_glass_sample(&mut self) {
+    fn retire_glass(&mut self, id: SurfaceId) {
+        let released = self.glass_frames.remove(&id).is_some();
+        if released && id >= 1000 && !self.glass_frames.keys().any(|key| *key >= 1000) {
+            // Let composition retire the detached targets before trimming driver caches.
+            unsafe { let _ = SetTimer(Some(self.main_hwnd), TIMER_RECLAIM, 180, None); }
+        }
+        // A quick reopen can reuse this ID before the last capture returns.
         if self.glass_worker.is_busy() {
+            self.retired_in_flight.insert(id);
+        }
+    }
+
+    fn submit_glass_sample(&mut self) {
+        if self.activity.paused() || self.glass_worker.is_busy() {
             return;
         }
+        self.retired_in_flight.clear();
         let mut jobs = Vec::new();
         let finish = self.prefs.finish;
         for (idx, m) in self.monitors.iter().enumerate() {
@@ -2530,7 +2705,7 @@ impl HostState {
                 });
             }
 
-            if m.bar_visible
+            if m.bar_visible && !m.bar_state.solid_backing
                 && let Some(bh) = m.bar_hwnd
                 && let Some(br) = displays::get_window_rect(bh.0 as isize)
             {
@@ -2637,13 +2812,7 @@ impl HostState {
             if self.picker_win.visible {
                 let disp = &self.monitors[self.picker_win.monitor_idx].display;
                 let s = disp.scale;
-                let wd = disp.bounds.width() as f64 / s;
-                let hd = disp.bounds.height() as f64 / s;
-                let pw = 900.0f64.min(wd - 48.0).max(360.0);
-                let ph = 640.0f64.min(hd - 48.0).max(320.0);
-                let left = disp.bounds.left + ((wd - pw) * 0.5 * s).round() as i32;
-                let top = disp.bounds.top + ((hd - ph) * 0.5 * s).round() as i32;
-                let bx = PixelRect::new(left, top, left + (pw * s).round() as i32, top + (ph * s).round() as i32);
+                let bx = picker_glass_rect(disp.bounds,s);
                 if bx.width() >= 4 && bx.height() >= 4 {
                     jobs.push(GlassJob {
                         id: 1004,
@@ -2711,9 +2880,10 @@ impl HostState {
                     });
                 }
             }
-        } else {
-            self.glass_frames.retain(|id, _| jobs.iter().any(|job| job.id == *id));
         }
+        self.glass_frames.retain(|id, _| jobs.iter().any(|job| job.id == *id));
+        #[cfg(test)]
+        resource_lab::sampled(&jobs);
         let _ = self.glass_worker.submit(jobs);
     }
 
@@ -2726,6 +2896,9 @@ impl HostState {
         let mut dirty_popups = false;
 
         for frame in batch.frames {
+            if self.retired_in_flight.contains(&frame.id) {
+                continue;
+            }
             if let Some(pixels) = frame.pixels {
                 if !self.first_glass_logged {
                     self.first_glass_logged = true;
@@ -2769,10 +2942,9 @@ impl HostState {
                                 }
                             }
                             _ => {
+                                let same_ink = m.bar_state.dark_ink == Some(dark);
                                 m.bar_state.dark_ink = Some(dark);
-                                if !dirty_bars.contains(&mon_idx) {
-                                    dirty_bars.push(mon_idx);
-                                }
+                                dirty_bars.push((mon_idx, same_ink));
                             }
                         }
                     }
@@ -2787,7 +2959,7 @@ impl HostState {
                         width: frame.width as u32,
                         height: frame.height as u32,
                         luminance: frame.luminance,
-                        pixels: std::rc::Rc::new(pixels),
+                        pixels,
                     },
                 );
             } else {
@@ -2798,8 +2970,8 @@ impl HostState {
         for idx in dirty_docks {
             self.paint_dock(idx);
         }
-        for idx in dirty_bars {
-            self.paint_menu_bar(idx);
+        for (idx, contrast_only) in dirty_bars {
+            self.paint_bar_if_needed(idx, contrast_only);
         }
         if dirty_popups {
             self.paint_visible_popups();
@@ -2829,8 +3001,9 @@ impl HostState {
         let mon = self.bar_win.monitor_idx;
         let had_menu = self.bar_source_menu_hit.take().is_some();
         self.bar_source_dock_slot = None;
+        if self.bar_win.visible { self.catalog_epoch = Default::default(); }
         self.bar_win.hide_and_release();
-        self.glass_frames.remove(&1002);
+        self.retire_glass(1002);
         self.bar_state.catalog_items.clear();
         self.bar_state.catalog_icons.clear();
         self.bar_state.catalog_loading = false;
@@ -2879,7 +3052,7 @@ impl HostState {
         }
         if self.opts.reduce_motion {
             self.settings_win.hide_and_release();
-            self.glass_frames.remove(&1001);
+            self.retire_glass(1001);
             return;
         }
         let ox = self.settings_win.anim.origin_x;
@@ -2893,9 +3066,33 @@ impl HostState {
 
     fn finish_close_picker(&mut self) {
         let was_open = self.picker_win.visible;
+        if was_open {
+            self.catalog_epoch = Default::default();
+            // Keep the two landing pages and the last visible tiles. GPU resources
+            // still die with the surface. Failed loads are retried on next open.
+            let p = &self.picker_state;
+            let active = if p.desktop_tab { &p.desktop_items } else { &p.app_items };
+            let mut warm = HashMap::new();
+            let mut bytes = 0;
+            let page = DesktopPickerState::PAGE_SIZE;
+            for (entry, icon) in p.desktop_items.iter().take(page)
+                .chain(p.app_items.iter().take(page))
+                .chain(p.hits.iter().filter_map(|(hit, _)| match hit {
+                    PickerHit::Tile(i) => active.get(*i),
+                    _ => None,
+                }))
+            {
+                if let Some(icon) = icon && !warm.contains_key(&entry.icon_path)
+                    && bytes + icon.bgra.len() <= 2 * 1024 * 1024 {
+                    bytes += icon.bgra.len();
+                    warm.insert(entry.icon_path.clone(), Some(icon.clone()));
+                }
+            }
+            self.picker_icons = warm;
+        }
         self.picker_win.hide_and_release();
         if was_open && !self.rails.is_empty() { self.sync_persistent_stage(); }
-        self.glass_frames.remove(&1004);
+        self.retire_glass(1004);
         self.picker_state.desktop_items.clear();
         self.picker_state.app_items.clear();
     }
@@ -2925,7 +3122,7 @@ impl HostState {
         let was_open = self.gallery_win.visible;
         self.gallery_win.hide_and_release();
         if was_open && !self.rails.is_empty() { self.sync_persistent_stage(); }
-        self.glass_frames.remove(&1005);
+        self.retire_glass(1005);
         self.gallery_state.cards.clear();
         self.gallery_state.app_groups.clear();
         self.gallery_state.show_app_windows = false;
@@ -2989,7 +3186,7 @@ impl HostState {
         let mon = self.context_win.monitor_idx;
         let had_menu = self.context_source_menu_hit.take().is_some();
         self.context_win.hide_and_release();
-        self.glass_frames.remove(&1003);
+        self.retire_glass(1003);
         self.context_state.items.clear();
         self.context_state.hovered = None;
         if had_menu && self.bar_source_menu_hit.is_none() {
@@ -3036,7 +3233,7 @@ impl HostState {
 
     fn close_all_popups(&mut self) {
         self.settings_win.hide_and_release();
-        self.glass_frames.remove(&1001);
+        self.retire_glass(1001);
         self.finish_close_bar_panel();
         self.finish_close_picker();
         self.finish_close_gallery();
@@ -3108,7 +3305,8 @@ impl HostState {
                     disp.bounds.top + (r.bottom as f64 * disp.scale).round() as i32,
                 )
             })
-            .unwrap_or(bar_rect);
+            .unwrap_or_else(|| PixelRect::new(bar_rect.left, bar_rect.top,
+                bar_rect.left + disp.px(58.), bar_rect.bottom));
         PopupAnchor {
             origin_edge: DockEdge::Top,
             anchor_rect,
@@ -3147,7 +3345,13 @@ impl HostState {
         let px = (anchor.anchor_rect.left + anchor.anchor_rect.right) / 2;
         let py = (anchor.anchor_rect.top + anchor.anchor_rect.bottom) / 2;
         let center = if anchor.origin_edge.is_side() { py } else { px };
-        let (x, y) = Self::locate_panel_area(box_rect, anchor.origin_edge, center, w, h);
+        let (x, mut y) = Self::locate_panel_area(box_rect, anchor.origin_edge, center, w, h);
+        if anchor.origin_edge == DockEdge::Top && self.islands.expanded_on(mon_idx) {
+            let mid = area.left + area.width() / 2;
+            if x < mid + disp.px(304.) && x + w > mid - disp.px(304.) {
+                y = y.max(area.top + disp.px(224.)).min(bottom - h);
+            }
+        }
         let ox = ((px - x) as f32 / w.max(1) as f32).clamp(0.05, 0.95);
         let oy = ((py - y) as f32 / h.max(1) as f32).clamp(0.0, 1.0);
         (x, y, ox, oy)
@@ -3207,6 +3411,10 @@ impl HostState {
         }
         self.finish_close_bar_panel();
         self.finish_close_context_menu();
+        let mut items = items;
+        if menu_hit.is_none() && self.pin_undo.available(clock::tick_ms()) {
+            items.insert(0, ContextMenuItem::command("撤销取消固定", ContextAction::UndoUnpin));
+        }
         self.context_state.items = items;
         self.context_state.hovered = None;
         self.context_source_menu_hit = menu_hit.map(|h| (mon_idx, h));
@@ -3239,6 +3447,15 @@ impl HostState {
         self.context_win.closing = false;
         self.context_win.surface.set_dpi((disp.scale * 96.0) as f32);
         displays::move_window(self.context_win.hwnd.0 as isize, x, y, Some(w), Some(h));
+        if !self.context_win.visible {
+            self.context_state.hovered = None;
+            self.context_state.hover_motion = Default::default();
+        }
+        if !self.context_win.visible && matches!(self.prefs.finish, Finish::Liquid | Finish::Frost) {
+            self.glass_worker.seed_popup(1003, PixelRect::new(
+                x + disp.px(12.), y + disp.px(12.), x + w - disp.px(12.), y + h - disp.px(12.),
+            ));
+        }
         self.context_win.visible = true;
         self.context_win.anim.play_panel(
             anchor.origin_edge,
@@ -3251,10 +3468,7 @@ impl HostState {
             oy,
             self.opts.reduce_motion,
         );
-        unsafe {
-            let _ = ShowWindow(self.context_win.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(self.context_win.hwnd);
-        }
+        show_panel(self.context_win.hwnd, false);
         displays::raise_overlay(self.context_win.hwnd.0 as isize);
         self.paint_visible_popups();
         self.submit_glass_sample();
@@ -3350,6 +3564,7 @@ impl HostState {
         }
         self.running_apps
             .iter()
+            .chain(&self.recent_apps)
             .find(|a| a.id.eq_ignore_ascii_case(id))
             .and_then(|a| a.exe_path.clone())
     }
@@ -3398,6 +3613,29 @@ impl HostState {
     fn handle_menubar_click(&mut self, mon_idx: usize, hit: MenuBarHit) {
         let anchor = self.menubar_hit_anchor(mon_idx, hit);
         match hit {
+            MenuBarHit::TrayExpand => {
+                let bar = &mut self.monitors[mon_idx].bar_state;
+                bar.tray_expanded = !bar.tray_expanded;
+                bar.inline_tray = Default::default();
+                if bar.tray_expanded {
+                    self.sync_inline_tray();
+                    self.bg_worker.request_tray_scan();
+                }
+                self.paint_menu_bar(mon_idx);
+            }
+            MenuBarHit::TrayIcon(i) => {
+                if let Some(item) = self.monitors[mon_idx].bar_state.inline_tray.get(i).cloned() {
+                    let r = anchor.anchor_rect;
+                    let (x,y) = ((r.left+r.right)/2, (r.top+r.bottom)/2);
+                    if let Some(ts) = &self.tray_service && item.target.callable() {
+                        ts.prepare_context(&item,r);
+                        ts.send_input(&item.target, 0x201, x, y);
+                        ts.send_input(&item.target, 0x202, x, y);
+                    } else if let Some(reference) = item.uia {
+                        thread::spawn(move || { let _ = tray::invoke_uia_tray_item(&reference, false); });
+                    }
+                }
+            }
             MenuBarHit::Home => {
                 let mut items = vec![
                     ContextMenuItem::command("Windows 开始菜单", ContextAction::OpenStartFromMenu),
@@ -3406,6 +3644,28 @@ impl HostState {
                     ContextMenuItem::separator(),
                     ContextMenuItem::command("iDock 控制中心", ContextAction::OpenSettings),
                 ];
+                let m = &self.monitors[mon_idx];
+                let visible = m.bar_state.layout_hits(&self.dev, m.display.bounds.width() as f32 / m.display.scale as f32);
+                let mut extra = Vec::new();
+                for (key, title) in [(MenuBarHit::Files,"文件"), (MenuBarHit::View,"显示"),
+                    (MenuBarHit::Windows,"窗口"), (MenuBarHit::Desktop,"桌面"),
+                    (MenuBarHit::Clock,"日历"), (MenuBarHit::Volume,"音量"), (MenuBarHit::Network,"网络"),
+                    (MenuBarHit::Search,"搜索"), (MenuBarHit::Tray,"系统托盘")] {
+                    if !visible.iter().any(|h| h.0 == key) {
+                        extra.push(ContextMenuItem::command(title, ContextAction::HiddenMenu(key)));
+                    }
+                }
+                for (i, title) in m.bar_state.app_headings.iter().enumerate() {
+                    let key = MenuBarHit::AppHeading(i);
+                    if !visible.iter().any(|h| h.0 == key) {
+                        extra.push(ContextMenuItem::command(title, ContextAction::HiddenMenu(key)));
+                    }
+                }
+                if !extra.is_empty() {
+                    items.push(ContextMenuItem::separator());
+                    items.extend(extra);
+                    items.push(ContextMenuItem::separator());
+                }
                 if !self.opts.preview && !self.opts.probe {
                     items.push(ContextMenuItem::command(
                         if self.guard.is_some() {
@@ -3627,6 +3887,16 @@ impl HostState {
                 };
                 let _ = shell_commands::launch(&target);
             }
+            ContextAction::UndoUnpin => {
+                let mut pins = windows_pins::merge_pins(
+                    self.prefs.pins.as_deref(),
+                    self.prefs.known_windows_pins.as_deref(),
+                    &self.imported_pins,
+                );
+                if self.pin_undo.restore(&mut pins, clock::tick_ms()) {
+                    self.commit_pins(pins);
+                }
+            }
             ContextAction::TogglePin(id) => {
                 let mut pins = windows_pins::merge_pins(
                     self.prefs.pins.as_deref(),
@@ -3644,7 +3914,7 @@ impl HostState {
                         || (is_explorer_id && p.id == "Files")
                         || p.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(&id))
                 }) {
-                    pins.remove(pos);
+                    self.pin_undo.remove(&mut pins, pos, clock::tick_ms());
                 } else if is_explorer_id {
                     pins.push(SavedPin {
                         id: "Files".into(),
@@ -3740,11 +4010,12 @@ impl HostState {
             ContextAction::OpenTaskView => {
                 let _ = shell_commands::open_task_view();
             }
-            ContextAction::OpenTray => {
+            ContextAction::HiddenMenu(hit) => self.handle_menubar_click(mon_idx, hit),
+            ContextAction::OpenCenter => {
                 let anchor = self.dock_hit_anchor(mon_idx, DockHit::ControlCenter);
                 self.open_bar_panel_anchored(
                     mon_idx,
-                    BarPage::Tray,
+                    BarPage::Center,
                     anchor,
                     true,
                     None,
@@ -4257,6 +4528,19 @@ impl HostState {
         self.settings_win.closing = false;
         self.settings_win.surface.set_dpi((disp.scale * 96.0) as f32);
         displays::move_window(self.settings_win.hwnd.0 as isize, x, y, Some(w), Some(h));
+        if !reversing {
+            self.settings_state.switches.clear();
+            self.settings_state.tab_position = None;
+        }
+        if !self.settings_win.visible {
+            self.settings_state.hovered = None;
+            self.settings_state.hover_motion = Default::default();
+        }
+        if !self.settings_win.visible && matches!(self.prefs.finish, Finish::Liquid | Finish::Frost) {
+            self.glass_worker.seed_popup(1001, PixelRect::new(
+                x + disp.px(16.), y + disp.px(16.), x + w - disp.px(16.), y + h - disp.px(16.),
+            ));
+        }
         self.settings_win.visible = true;
         self.settings_win.anim.play_panel(
             self.prefs.edge,
@@ -4269,10 +4553,7 @@ impl HostState {
             oy,
             self.opts.reduce_motion,
         );
-        unsafe {
-            let _ = ShowWindow(self.settings_win.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(self.settings_win.hwnd);
-        }
+        show_panel(self.settings_win.hwnd, false);
         displays::raise_overlay(self.settings_win.hwnd.0 as isize);
         self.paint_visible_popups();
         self.submit_glass_sample();
@@ -4340,7 +4621,7 @@ impl HostState {
             self.clear_menubar_active(prev_mon);
         }
         self.settings_win.hide_and_release();
-        self.glass_frames.remove(&1001);
+        self.retire_glass(1001);
         self.finish_close_picker();
         self.finish_close_context_menu();
         self.finish_close_gallery();
@@ -4357,6 +4638,15 @@ impl HostState {
             }
         }
 
+        if self.bar_state.page != page {
+            self.bar_state.hovered = None;
+            self.bar_state.hover_motion = Default::default();
+        }
+        if page == BarPage::Search {
+            self.bar_state.content_anim.active = false;
+        }
+        self.catalog_epoch = Default::default();
+        self.bar_state.catalog_icons.clear();
         self.bar_state.page = page;
         self.bar_state.from_dock = from_dock;
         self.bar_state.pending_power = None;
@@ -4393,46 +4683,19 @@ impl HostState {
                 self.bar_state.search_selected = 0;
                 self.bar_state.catalog_items = self.cached_programs.clone();
                 self.bar_state.catalog_loading = true;
-                self.bg_worker.send(BgCmd::ScanSearch);
+                self.bg_worker.send(BgCmd::ScanSearch(std::sync::Arc::downgrade(&self.catalog_epoch)));
             } else if !self.cached_programs.is_empty() {
                 self.bar_state.catalog_items = self.cached_programs.clone();
                 self.bar_state.catalog_loading = false;
-                let missing: Vec<String> = self
-                    .bar_state
-                    .catalog_items
-                    .iter()
-                    .filter(|it| {
-                        !it.is_folder
-                            && !it.icon_path.is_empty()
-                            && !self.bar_state.catalog_icons.contains_key(&it.icon_path)
-                    })
-                    .map(|it| it.icon_path.clone())
-                    .collect();
-                if !missing.is_empty() {
-                    self.bg_worker.send(BgCmd::LoadCatalogIcons(missing));
-                }
             } else {
                 self.bar_state.catalog_items.clear();
                 self.bar_state.catalog_loading = true;
-                self.bg_worker.send(BgCmd::ScanStartCatalog);
+                self.bg_worker.send(BgCmd::ScanStartCatalog(std::sync::Arc::downgrade(&self.catalog_epoch)));
             }
         } else if matches!(page, BarPage::Folder | BarPage::Overflow) {
             self.bar_state.catalog_loading = false;
-            let icon_paths: Vec<String> = self
-                .bar_state
-                .catalog_items
-                .iter()
-                .filter(|it| {
-                    !it.is_folder
-                        && !it.icon_path.is_empty()
-                        && !self.bar_state.catalog_icons.contains_key(&it.icon_path)
-                })
-                .map(|it| it.icon_path.clone())
-                .collect();
-            if !icon_paths.is_empty() {
-                self.bg_worker.send(BgCmd::LoadCatalogIcons(icon_paths));
-            }
         } else if page == BarPage::Wifi {
+            self.bar_state.wifi_loading = true;
             self.bg_worker.send(BgCmd::ScanWifi(false));
         } else if page == BarPage::Tray {
             self.bar_state.tray_loading = true;
@@ -4458,6 +4721,15 @@ impl HostState {
         self.bar_win.closing = false;
         self.bar_win.surface.set_dpi((disp.scale * 96.0) as f32);
         displays::move_window(self.bar_win.hwnd.0 as isize, x, y, Some(w), Some(h));
+        if !self.bar_win.visible {
+            self.bar_state.hovered = None;
+            self.bar_state.hover_motion = Default::default();
+        }
+        if !self.bar_win.visible && matches!(self.prefs.finish, Finish::Liquid | Finish::Frost) {
+            self.glass_worker.seed_popup(1002, PixelRect::new(
+                x + disp.px(14.), y + disp.px(9.), x + w - disp.px(14.), y + h - disp.px(17.),
+            ));
+        }
         self.bar_win.visible = true;
         if !retargeting || reversing {
             self.bar_win.anim.play_panel(
@@ -4475,10 +4747,7 @@ impl HostState {
             self.bar_win.anim.origin_x = ox;
             self.bar_win.anim.origin_y = oy;
         }
-        unsafe {
-            let _ = ShowWindow(self.bar_win.hwnd, SW_SHOW);
-        }
-        activate_popup_for_input(self.bar_win.hwnd);
+        show_panel(self.bar_win.hwnd, true);
         displays::raise_overlay(self.bar_win.hwnd.0 as isize);
         self.paint_visible_popups();
         if matches!(page, BarPage::Start | BarPage::Search) { self.focus_search_edit(true); }
@@ -4493,7 +4762,7 @@ impl HostState {
             return;
         }
         self.settings_win.hide_and_release();
-        self.glass_frames.remove(&1001);
+        self.retire_glass(1001);
         self.finish_close_bar_panel();
         self.finish_close_context_menu();
         self.finish_close_gallery();
@@ -4502,16 +4771,17 @@ impl HostState {
         self.picker_state.selected = 0;
         self.picker_state.search.clear();
         self.picker_state.search.focus_caret(clock::tick_ms());
-        if !self.cached_programs.is_empty() && self.picker_state.app_items.is_empty() {
-            self.picker_state.app_items = self
-                .cached_programs
-                .iter()
-                .cloned()
-                .map(|e| (e, None))
-                .collect();
+        let restore = |entry: &CatalogEntry| {
+            (entry.clone(), self.picker_icons.get(&entry.icon_path).cloned().flatten())
+        };
+        if self.picker_state.desktop_items.is_empty() {
+            self.picker_state.desktop_items = self.cached_desktop.iter().map(restore).collect();
         }
-        // Async scan so opening DesktopPicker renders frame 1 in < 1ms with smooth 0.80->1.0 zoom!
-        self.bg_worker.send(BgCmd::ScanPickerCatalog);
+        if self.picker_state.app_items.is_empty() {
+            self.picker_state.app_items = self.cached_programs.iter().map(restore).collect();
+        }
+        // Reconcile with the shell asynchronously, without blanking warm icons.
+        self.scan_picker();
 
         let disp = self.monitors[mon_idx].display.clone();
         self.picker_win.monitor_idx = mon_idx;
@@ -4525,12 +4795,16 @@ impl HostState {
             Some(disp.bounds.height()),
         );
         self.rails[mon_idx].hide();
+        if !self.picker_win.visible {
+            self.picker_state.hovered = None;
+            self.picker_state.hover_motion = Default::default();
+        }
+        if !self.picker_win.visible && matches!(self.prefs.finish, Finish::Liquid | Finish::Frost) {
+            self.glass_worker.seed_popup(1004, picker_glass_rect(disp.bounds, disp.scale));
+        }
         self.picker_win.visible = true;
         self.picker_win.anim.play_picker(true, self.opts.reduce_motion);
-        unsafe {
-            let _ = ShowWindow(self.picker_win.hwnd, SW_SHOW);
-        }
-        activate_popup_for_input(self.picker_win.hwnd);
+        show_panel(self.picker_win.hwnd, true);
         displays::raise_overlay(self.picker_win.hwnd.0 as isize);
         self.paint_visible_popups();
         self.focus_picker_search(true);
@@ -4540,6 +4814,8 @@ impl HostState {
     }
 
     fn focus_search_edit(&self, clear: bool) {
+        #[cfg(test)]
+        if resource_lab::passive() { return; }
         if matches!(self.bar_state.page, BarPage::Start | BarPage::Search) && let Some(edit) = self.search_edit {
             let scale = self.monitors[self.bar_win.monitor_idx].display.scale as f32;
             let sr = self.bar_state.search_rect;
@@ -4554,6 +4830,8 @@ impl HostState {
     }
 
     fn focus_picker_search(&self, clear: bool) {
+        #[cfg(test)]
+        if resource_lab::passive() { return; }
         if let Some(edit) = self.picker_edit {
             let scale = self.monitors[self.picker_win.monitor_idx].display.scale as f32;
             let sr = self.picker_state.search_rect;
@@ -4635,6 +4913,10 @@ impl HostState {
         self.gallery_win.surface.set_dpi((disp.scale * 96.0) as f32);
         displays::move_window(self.gallery_win.hwnd.0 as isize, fx, fy, Some(w_px), Some(h_px));
         self.rails[mon_idx].hide();
+        if !self.gallery_win.visible {
+            self.gallery_state.hovered = None;
+            self.gallery_state.hover_motion = Default::default();
+        }
         self.gallery_win.visible = true;
 
         if !was_open_same_mode {
@@ -4693,19 +4975,51 @@ impl HostState {
         }
     }
 
-    fn load_search_icons(&mut self) {
+    fn scan_picker(&mut self) {
+        self.catalog_epoch = Default::default();
+        self.bg_worker.send(BgCmd::ScanPickerCatalog(std::sync::Arc::downgrade(&self.catalog_epoch)));
+    }
+
+    fn load_visible_icons(&mut self) {
+        if self.catalog_busy {
+            return;
+        }
         let mut missing = Vec::new();
-        for (hit, _) in &self.bar_state.hits {
-            if let BarHit::CatalogItem(i) = hit
-                && let Some(entry) = self.bar_state.catalog_items.get(*i)
-                && !entry.is_folder && !entry.icon_path.is_empty()
-                && !self.bar_state.catalog_icons.contains_key(&entry.icon_path)
+        let mut request = |entry: &CatalogEntry, cached: bool| {
+            if !cached && !entry.is_folder && !entry.icon_path.is_empty()
+                && !missing.contains(&entry.icon_path)
             {
                 missing.push(entry.icon_path.clone());
-                self.bar_state.catalog_icons.insert(entry.icon_path.clone(), None);
+            }
+            missing.len() == 16
+        };
+        if self.picker_win.visible && !self.picker_win.closing {
+            let picker = &self.picker_state;
+            let items = if picker.desktop_tab { &picker.desktop_items } else { &picker.app_items };
+            for (hit, _) in &picker.hits {
+                if let PickerHit::Tile(i) = hit
+                    && let Some((entry, icon)) = items.get(*i)
+                    && request(entry, icon.is_some() || self.picker_icons.contains_key(&entry.icon_path))
+                {
+                    break;
+                }
+            }
+        } else if self.bar_win.visible && !self.bar_win.closing {
+            for (hit, _) in &self.bar_state.hits {
+                if let BarHit::CatalogItem(i) = hit
+                    && let Some(entry) = self.bar_state.catalog_items.get(*i)
+                    && request(entry, self.bar_state.catalog_icons.contains_key(&entry.icon_path))
+                {
+                    break;
+                }
             }
         }
-        if !missing.is_empty() { self.bg_worker.send(BgCmd::LoadCatalogIcons(missing)); }
+        if !missing.is_empty() {
+            self.catalog_busy = true;
+            self.bg_worker.send(BgCmd::LoadCatalogIcons(
+                std::sync::Arc::downgrade(&self.catalog_epoch), missing,
+            ));
+        }
     }
 
     fn handle_dock_click(&mut self, mon_idx: usize, slot_idx: usize, hit: DockHit) {
@@ -4743,14 +5057,14 @@ impl HostState {
                 self.begin_close_all_popups();
                 let _ = shell_commands::open_recycle_bin();
             }
-            DockHit::ControlCenter => {
+            DockHit::Clock | DockHit::ControlCenter => {
                 self.open_bar_panel_anchored(
                     mon_idx,
-                    BarPage::Center,
+                    if hit == DockHit::Clock { BarPage::Calendar } else { BarPage::Tray },
                     anchor,
                     true,
                     None,
-                    Some(DockHit::ControlCenter),
+                    Some(hit),
                 );
             }
             DockHit::Overflow => {
@@ -4961,6 +5275,7 @@ impl HostState {
                 "magnify" => next.magnify = !next.magnify,
                 "top_bar" => next.top_bar = !next.top_bar,
                 "replace" => {
+                    self.ensure_anim_timer();
                     if self.guard.is_some() {
                         self.disable_replacement();
                     } else {
@@ -4970,6 +5285,7 @@ impl HostState {
                     return;
                 }
                 "login" => {
+                    self.ensure_anim_timer();
                     if let Some(ref ls) = self.login_startup {
                         let st = ls.set(!self.settings_state.login_enabled);
                         self.settings_state.login_enabled = st.enabled;
@@ -4991,7 +5307,14 @@ impl HostState {
                 "search" => next.search = !next.search,
                 "task_view" => next.task_view = !next.task_view,
                 "recycle_bin" => next.recycle_bin = !next.recycle_bin,
-                "low_memory" => next.low_memory = !next.low_memory,
+                "low_memory" => {
+                    // The composition device is selected only at startup.
+                    self.prefs.low_memory = !self.prefs.low_memory;
+                    self.save_preferences();
+                    self.paint_visible_popups();
+                    self.ensure_anim_timer();
+                    return;
+                }
                 _ => {}
             },
             SettingsHit::CheckUpdates => {
@@ -5029,6 +5352,10 @@ impl HostState {
                     ..DesktopPreferences::default()
                 };
             }
+            SettingsHit::Preferences => {
+                self.open_preferences(self.settings_win.monitor_idx, None);
+                return;
+            }
             SettingsHit::OpenTray => {
                 let mon = self.settings_win.monitor_idx;
                 let anchor = self.dock_hit_anchor(mon, DockHit::ControlCenter);
@@ -5048,6 +5375,7 @@ impl HostState {
             }
         }
         self.apply_preferences(next);
+        self.ensure_anim_timer();
         // Re-anchor Settings panel smoothly if icon_size or Dock edge changed!
         if self.settings_win.visible && !self.settings_win.closing {
             let mon = self.settings_win.monitor_idx;
@@ -5086,6 +5414,7 @@ impl HostState {
                 self.sync_clock_and_battery();
                 self.bg_worker.send(BgCmd::ReadAudio);
                 if self.bar_state.page == BarPage::Wifi {
+                    self.bar_state.wifi_loading = true;
                     self.bg_worker.send(BgCmd::ScanWifi(true));
                 } else if self.bar_state.page == BarPage::Tray {
                     self.bar_state.tray_loading = true;
@@ -5095,7 +5424,13 @@ impl HostState {
                     self.bg_worker.request_tray_scan();
                 } else if matches!(self.bar_state.page, BarPage::Start | BarPage::Search) {
                     self.bar_state.catalog_loading = true;
-                    self.bg_worker.send(BgCmd::ScanStartCatalog);
+                    self.catalog_epoch = Default::default();
+                    self.bar_state.catalog_icons.clear();
+                    self.bg_worker.send(if self.bar_state.page == BarPage::Search {
+                        BgCmd::ScanSearch(std::sync::Arc::downgrade(&self.catalog_epoch))
+                    } else {
+                        BgCmd::ScanStartCatalog(std::sync::Arc::downgrade(&self.catalog_epoch))
+                    });
                 }
                 self.paint_visible_popups();
             }
@@ -5200,6 +5535,46 @@ impl HostState {
                 self.bar_state.start_scroll = 0;
                 self.focus_search_edit(false);
                 self.paint_visible_popups();
+            }
+            BarHit::Command(action) => {
+                use crate::panels::SearchAction;
+                if self.bar_state.page!=BarPage::Search || self.bar_state.search.composing
+                    || !self.bar_state.valid_command(action) {return;}
+                match action {
+                    SearchAction::Preferences(id)=>self.open_preferences(mon,id),
+                    SearchAction::Answer=>{
+                        if let Some(value)=self.bar_state.calculated_value()
+                            && let Some(edit)=self.search_edit {
+                            let text=wide(&value);
+                            unsafe{ let _=windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(edit,PCWSTR(text.as_ptr())); }
+                            self.bar_state.search.caret=value.chars().count();
+                            self.bar_state.search.text=value;
+                            self.bar_state.search_selected=0;
+                            self.bar_state.start_scroll=0;
+                            self.focus_search_edit(false);
+                            self.paint_visible_popups();
+                        }
+                    }
+                    SearchAction::Timer(seconds)=>{
+                        if self.islands.start_from_search(mon,seconds){
+                            self.begin_close_bar_panel();
+                            self.update_islands();
+                        }else{self.paint_visible_popups();}
+                    }
+                    SearchAction::Volume(percent)=>{
+                        if let Some(st)=audio::access_sound(Some(percent),None){
+                            self.bar_state.volume_level=st.level;
+                            self.bar_state.volume_muted=st.muted;
+                            self.begin_close_bar_panel();
+                        }
+                    }
+                    SearchAction::Open(page)=>self.open_bar_panel(mon,page,true),
+                    SearchAction::Desktop=>{
+                        self.begin_close_bar_panel();
+                        let _=shell_commands::show_desktop();
+                    }
+                    SearchAction::Unavailable=>{}
+                }
             }
             BarHit::CatalogItem(i) => {
                 if let Some(entry) = self.bar_state.catalog_items.get(i).cloned() {
@@ -5392,8 +5767,8 @@ impl HostState {
             self.monitors[idx].dock_anim.active = false;
             unsafe { let _ = ShowWindow(dh, SW_HIDE); }
             self.monitors[idx].dock_surface.release_graphics();
-            self.glass_frames.remove(&((idx as u64) * 10 + 1));
-            self.glass_frames.remove(&((idx as u64) * 10 + 2));
+            self.retire_glass((idx as u64) * 10 + 1);
+            self.retire_glass((idx as u64) * 10 + 2);
         }
         clock::mark(
             if visible { "dock-visible" } else { "dock-hidden" },
@@ -5438,7 +5813,7 @@ impl HostState {
             if let Some(ref mut s) = self.monitors[idx].bar_surface {
                 s.release_graphics();
             }
-            self.glass_frames.remove(&((idx as u64) * 10 + 3));
+            self.retire_glass((idx as u64) * 10 + 3);
         }
     }
 
@@ -5460,7 +5835,7 @@ impl HostState {
     }
 
     fn update_pointer_timer(&mut self) {
-        let needs_pointer = (0..self.monitors.len()).any(|i| {
+        let needs_pointer = !self.activity.paused() && (0..self.monitors.len()).any(|i| {
             let m = &self.monitors[i];
             let suppress = m.fullscreen && !self.prefs.allow_in_fullscreen;
             let watch_dock = !suppress && self.hide_dock_for(i);
@@ -5487,6 +5862,8 @@ impl HostState {
             self.monitors.iter().map(|m| m.display.geom()).collect();
         let disps: Vec<Display> = self.monitors.iter().map(|m| m.display.clone()).collect();
         let (fronts, obstacles, maximized) = windows_api::local_fronts(&disps);
+        #[cfg(test)]
+        let maximized = if resource_lab::covered() { vec![true; disps.len()] } else { maximized };
         let active = windows_api::front_window();
         let handle = if active.transient || active.own { 0 } else { active.handle };
         let full = geoms.iter().any(|g| covers_display(active, g, false));
@@ -5505,9 +5882,12 @@ impl HostState {
         for i in 0..self.monitors.len() {
             let full = covers_display(fronts[i], &geoms[i], false);
             let max_cov = covers_display(fronts[i], &geoms[i], true);
+            #[cfg(test)]
+            let max_cov = max_cov || resource_lab::covered();
             let changed = full != self.monitors[i].fullscreen || max_cov != self.monitors[i].covered;
             let menu_changed = maximized[i] != self.monitors[i].maximized || full != self.monitors[i].fullscreen;
             self.monitors[i].maximized = maximized[i];
+            self.monitors[i].bar_state.solid_backing = maximized[i];
             self.monitors[i].fullscreen = full;
             self.monitors[i].covered = max_cov;
 
@@ -5565,6 +5945,8 @@ impl HostState {
                 if want_menu != self.monitors[i].bar_visible {
                     self.monitors[i].menu_exposed = want_menu && hide_m;
                     self.set_menu_visible(i, want_menu, !suppress);
+                } else if want_menu && menu_changed {
+                    self.paint_menu_bar(i);
                 }
             }
         }
@@ -5578,6 +5960,8 @@ impl HostState {
     }
 
     fn dismiss_outside(&mut self, x: i32, y: i32) {
+        #[cfg(test)]
+        if resource_lab::passive() { return; }
         if !self.watching_panels() { return; }
         // A new button press is independent of stale slider / Dock drag flags.
         // Native tray popups have their own lifetime, not a global dismissal veto.
@@ -5806,6 +6190,8 @@ impl HostState {
             }
 
             // 2. Auto-hidden / Maximized-covered Dock reveal + 480ms keep-alive (`DesktopHost.cs:730-742`)
+            #[cfg(test)]
+            if resource_lab::covered() { continue; }
             if !self.hide_dock_for(i) {
                 continue;
             }
@@ -5896,6 +6282,10 @@ unsafe extern "system" fn host_wndproc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    #[cfg(test)]
+    if msg == WM_NCHITTEST && resource_lab::passive() {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
     let mut handled: Option<LRESULT> = None;
     let mut island_drag = None;
 
@@ -5908,6 +6298,14 @@ unsafe extern "system" fn host_wndproc(
         };
         let raw = hwnd.0 as isize;
         let role = host.hwnd_roles.get(&raw).copied();
+        if hwnd == host.main_hwnd {
+            host.activity_event(msg, wparam, lparam);
+            if host.activity.paused() && (msg == WM_APP_EVENT_MOTION
+                || (msg == WM_TIMER && matches!(wparam.0, TIMER_GLASS | TIMER_POINTER))) {
+                handled = Some(LRESULT(0));
+                return;
+            }
+        }
 
         // No-activate windows and forwarded clicks need no focus change to dismiss.
         if matches!(msg, WM_LBUTTONDOWN | windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN
@@ -6174,8 +6572,10 @@ unsafe extern "system" fn host_wndproc(
                 handled = Some(LRESULT(0));
             }
             WM_APP_TRAY_CHANGED if hwnd == host.main_hwnd => {
-                if host.tray_panel_open() {
+                if host.tray_panel_open() || host.monitors.iter().any(|m| m.bar_state.tray_expanded) {
                     host.bg_worker.request_tray_scan();
+                } else {
+                    host.sync_inline_tray();
                 }
                 handled = Some(LRESULT(0));
             }
@@ -6228,6 +6628,13 @@ unsafe extern "system" fn host_wndproc(
             }
             WM_TIMER if hwnd == host.main_hwnd => {
                 match wparam.0 {
+                    TIMER_RECLAIM => {
+                        unsafe { let _ = KillTimer(Some(host.main_hwnd), TIMER_RECLAIM); }
+                        if !host.watching_panels() && !host.anim_running {
+                            host.dev.release_unused_targets();
+                            host.glass_worker.reclaim_idle_scratch();
+                        }
+                    }
                     TIMER_GLASS => {
                         let now = clock::tick_ms();
                         // Backup for hardware clicks when a hook isn't available or loses its registration.
@@ -6262,13 +6669,31 @@ unsafe extern "system" fn host_wndproc(
                         host.check_coverage();
                     }
                     TIMER_TICK => {
+                        if !host.startup_reclaimed && !host.anim_running && !host.activity.paused()
+                            && !host.watching_panels() && !host.catalog_busy
+                        {
+                            host.startup_reclaimed = true;
+                            host.dev.release_unused_targets();
+                            host.glass_worker.reclaim_idle_scratch();
+                        }
+                        if !host.pin_undo.available(clock::tick_ms()) && host.context_win.visible
+                            && let Some(item) = host.context_state.items.first_mut()
+                            && matches!(item.action, Some(ContextAction::UndoUnpin)) && item.enabled
+                        {
+                            item.enabled = false;
+                            item.label = "撤销已过期".into();
+                            host.paint_visible_popups();
+                        }
                         // Explorer-only icons can disappear without a live tray notification.
-                        if host.tray_panel_open() {
+                        if !host.activity.paused() && host.tray_panel_open() {
                             host.bg_worker.request_tray_scan();
                         }
                         let bar_changed = host.sync_clock_and_battery();
-                        if bar_changed {
+                        if bar_changed && !host.activity.paused() {
                             for i in 0..host.monitors.len() {
+                                if host.prefs.dock_clock && host.monitors[i].dock_exposed {
+                                    host.paint_dock(i);
+                                }
                                 if host.monitors[i].bar_visible {
                                     host.paint_menu_bar(i);
                                 }
@@ -6280,7 +6705,7 @@ unsafe extern "system" fn host_wndproc(
                             host.disable_replacement();
                         }
                         let now_ms = clock::tick_ms();
-                        if now_ms >= host.next_scan_ms {
+                        if !host.activity.paused() && now_ms >= host.next_scan_ms {
                             host.next_scan_ms = now_ms + 4000;
                             host.check_coverage();
                             host.bg_worker.request_scan();
@@ -6445,7 +6870,7 @@ unsafe extern "system" fn host_wndproc(
                             .map(|(h, _, _)| *h);
                         if host.monitors[idx].bar_state.hovered != found {
                             host.monitors[idx].bar_state.hovered = found;
-                            host.paint_menu_bar(idx);
+                            host.ensure_anim_timer();
                         }
                     }
                     Some(WindowRole::Settings) => {
@@ -6460,7 +6885,7 @@ unsafe extern "system" fn host_wndproc(
                             let found = host.settings_state.hit_test(x_dip, y_dip).map(|(h, _)| h);
                             if host.settings_state.hovered != found {
                                 host.settings_state.hovered = found;
-                                host.paint_visible_popups();
+                                host.ensure_anim_timer();
                             }
                         }
                     }
@@ -6476,7 +6901,7 @@ unsafe extern "system" fn host_wndproc(
                             let found = host.bar_state.hit_test(x_dip, y_dip).map(|(h, _)| h);
                             if host.bar_state.hovered != found {
                                 host.bar_state.hovered = found;
-                                host.paint_visible_popups();
+                                host.ensure_anim_timer();
                             }
                         }
                     }
@@ -6485,7 +6910,7 @@ unsafe extern "system" fn host_wndproc(
                         let hit = host.picker_state.hit_test(px as f32 / scale, py as f32 / scale);
                         if host.picker_state.hovered != Some(hit) {
                             host.picker_state.hovered = Some(hit);
-                            host.paint_visible_popups();
+                            host.ensure_anim_timer();
                         }
                     }
                     Some(WindowRole::Stage(i)) => host.hover_stage(i, Some((px, py))),
@@ -6494,7 +6919,7 @@ unsafe extern "system" fn host_wndproc(
                         let hit = host.gallery_state.hit_test(px as f32 / scale, py as f32 / scale);
                         if host.gallery_state.hovered != Some(hit) {
                             host.gallery_state.hovered = Some(hit);
-                            host.paint_visible_popups();
+                            host.ensure_anim_timer();
                         }
                     }
                     Some(WindowRole::ContextMenu) => {
@@ -6502,7 +6927,7 @@ unsafe extern "system" fn host_wndproc(
                         let hit = host.context_state.hit_test(px as f32 / scale, py as f32 / scale);
                         if host.context_state.hovered != hit {
                             host.context_state.hovered = hit;
-                            host.paint_visible_popups();
+                            host.ensure_anim_timer();
                         }
                     }
                     None => {}
@@ -6527,24 +6952,28 @@ unsafe extern "system" fn host_wndproc(
                     }
                     Some(WindowRole::MenuBar(idx)) => {
                         host.monitors[idx].bar_state.hovered = None;
-                        host.paint_menu_bar(idx);
+                        host.ensure_anim_timer();
                     }
                     Some(WindowRole::Settings) => {
                         host.settings_state.hovered = None;
-                        host.paint_visible_popups();
+                        host.ensure_anim_timer();
                     }
                     Some(WindowRole::BarPanel) => {
                         host.bar_state.hovered = None;
-                        host.paint_visible_popups();
+                        host.ensure_anim_timer();
+                    }
+                    Some(WindowRole::Picker) => {
+                        host.picker_state.hovered = None;
+                        host.ensure_anim_timer();
                     }
                     Some(WindowRole::Stage(i)) => host.hover_stage(i, None),
                     Some(WindowRole::Gallery) => {
                         host.gallery_state.hovered = None;
-                        host.paint_visible_popups();
+                        host.ensure_anim_timer();
                     }
                     Some(WindowRole::ContextMenu) => {
                         host.context_state.hovered = None;
-                        host.paint_visible_popups();
+                        host.ensure_anim_timer();
                     }
                     _ => {}
                 }
@@ -6738,7 +7167,8 @@ unsafe extern "system" fn host_wndproc(
                                 let _ = shell_commands::show_desktop();
                             }
                             PickerHit::Refresh => {
-                                host.bg_worker.send(BgCmd::ScanPickerCatalog);
+                                host.picker_icons.clear();
+                                host.scan_picker();
                             }
                             PickerHit::Tile(orig) => {
                                 let source = if host.picker_state.desktop_tab {
@@ -6847,7 +7277,7 @@ unsafe extern "system" fn host_wndproc(
                                 &host.imported_pins,
                             );
                             if res.requests_unpin && res.start_index < pins.len() {
-                                pins.remove(res.start_index);
+                                host.pin_undo.remove(&mut pins, res.start_index, clock::tick_ms());
                                 host.commit_pins(pins);
                             } else if res.requests_reorder
                                 && res.start_index < pins.len()
@@ -6893,7 +7323,7 @@ unsafe extern "system" fn host_wndproc(
                                 anchor,
                                 vec![
                                     ContextMenuItem::command("iDock 设置", ContextAction::OpenSettings),
-                                    ContextMenuItem::command("通知图标", ContextAction::OpenTray),
+                                    ContextMenuItem::command("控制中心", ContextAction::OpenCenter),
                                     ContextMenuItem::command("桌面菜单", ContextAction::OpenPicker),
                                     ContextMenuItem::separator(),
                                     ContextMenuItem::command("退出 iDock", ContextAction::Quit),
@@ -6903,15 +7333,28 @@ unsafe extern "system" fn host_wndproc(
                         }
                         _ => {}
                     }
-                } else if let Some(WindowRole::BarPanel) = role
-                    && host.tray_panel_open()
-                {
-                    let mon = host.bar_win.monitor_idx;
-                    let scale = host.monitors[mon].display.scale as f32;
-                    if let Some((BarHit::TrayItem(i), _)) =
-                        host.bar_state.hit_test(px as f32 / scale, py as f32 / scale)
-                        && let Some(item) = host.bar_state.tray_items.get(i).cloned()
-                    {
+                } else if matches!(role, Some(WindowRole::BarPanel | WindowRole::MenuBar(_))) {
+                    let mon = match role {
+                        Some(WindowRole::MenuBar(idx)) => idx,
+                        _ => host.bar_win.monitor_idx,
+                    };
+                    let m = &host.monitors[mon];
+                    let scale = m.display.scale as f32;
+                    let (x, y) = (px as f32 / scale, py as f32 / scale);
+                    let item = if matches!(role, Some(WindowRole::MenuBar(_))) {
+                        m.bar_state.layout_hits(&host.dev, m.display.bounds.width() as f32 / scale)
+                            .into_iter().find_map(|(hit, r, _)| match hit {
+                                MenuBarHit::TrayIcon(i) if x >= r.left && x < r.right && y >= r.top && y < r.bottom =>
+                                    m.bar_state.inline_tray.get(i).cloned(),
+                                _ => None,
+                            })
+                    } else if host.tray_panel_open() {
+                        host.bar_state.hit_test(x, y).and_then(|(hit, _)| match hit {
+                            BarHit::TrayItem(i) => host.bar_state.tray_items.get(i).cloned(),
+                            _ => None,
+                        })
+                    } else { None };
+                    if let Some(item) = item {
                         // Anchor to the event, even when the cursor has since crossed monitors.
                         let mut screen_pt = POINT { x: px, y: py };
                         if !unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut screen_pt) }.as_bool() {
@@ -7126,10 +7569,12 @@ unsafe extern "system" fn host_wndproc(
                 } else if role == Some(WindowRole::ContextMenu) {
                     if vk == VK_UP.0 {
                         host.context_state.move_selection(-1);
+                        host.ensure_anim_timer();
                         host.paint_visible_popups();
                         handled = Some(LRESULT(0));
                     } else if vk == VK_DOWN.0 {
                         host.context_state.move_selection(1);
+                        host.ensure_anim_timer();
                         host.paint_visible_popups();
                         handled = Some(LRESULT(0));
                     } else if vk == VK_RETURN.0 {
@@ -7239,8 +7684,8 @@ unsafe extern "system" fn host_wndproc(
                     {
                         let bar = &mut host.bar_state;
                         if vk == VK_RETURN.0 {
-                            if let Some(&idx) = bar.search_matches().get(bar.search_selected) {
-                                host.handle_bar_click(BarHit::CatalogItem(idx), Default::default(), 0.);
+                            if let Some(hit) = bar.selected_result() {
+                                host.handle_bar_click(hit, Default::default(), 0.);
                             }
                         } else {
                             bar.move_result(match vk { 38 => -1, 40 => 1, 33 => -6, _ => 6 });

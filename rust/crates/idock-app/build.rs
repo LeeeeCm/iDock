@@ -75,7 +75,7 @@ END
     // 2. `--low-memory` NEVER loads D3D11/DirectComposition
     // 3. Test harnesses receive zero LNK4199 warnings.
     println!("cargo:rustc-link-lib=delayimp");
-    for dll in ["d3d11.dll", "d2d1.dll", "dwrite.dll", "dcomp.dll"] {
+    for dll in ["d3d11.dll", "d2d1.dll", "dwrite.dll", "dcomp.dll", "magnification.dll"] {
         println!("cargo:rustc-link-arg-bin=iDock=/DELAYLOAD:{dll}");
     }
 }

@@ -25,7 +25,7 @@ pub struct GalleryCardItem {
     pub window: WindowRef,
     pub app_name: String,
     pub icon: Option<IconBitmap>,
-    /// Optional asynchronous `PrintWindow` snapshot used by 3D-perspective macOS Stage Manager.
+    /// Optional asynchronous `PrintWindow` snapshot used by Stage Manager.
     pub preview: Option<IconBitmap>,
 }
 
@@ -58,9 +58,9 @@ pub enum GalleryHit {
 ///   and expandable App Exposé live-thumbnail strip (`↑`/`↓`).
 /// - `Overview`: macOS Mission Control full-screen veil, floating live-glass top pill, airy live
 ///   thumbnail cards with a separate icon and title row and luminous selection rings.
-/// - `Stage`: macOS persistent Stage Manager — frameless 3D-perspective tilted window cards
+/// - `Stage`: macOS persistent Stage Manager — frameless flat window cards
 ///   floating directly on the desktop edge with stacked multi-window deck peeks, user-finish
-///   specular glass rims, and signature floating 36×36 real app icons at the bottom-left corner.
+///   specular glass rims, and signature floating 30×30 real app icons at the bottom-left corner.
 pub struct WindowGalleryState {
     pub mode: GalleryMode,
     pub heading: String,
@@ -71,9 +71,16 @@ pub struct WindowGalleryState {
     pub show_app_windows: bool,
     pub switch_pill_x: Spring,
     pub switch_pill_init: bool,
+    // Rasterize once per rail presentation. Direct2D scales the padded frames during hover.
+    pub(crate) stage_frames: [Option<(bool, bool, IconBitmap)>; 5],
+    pub(crate) stage_backs: [Option<IconBitmap>; 5],
+    stage_reduced: bool,
+    stage_caption: Option<usize>,
+    pub stage_focus: [Spring; 5],
     pub stage_right_side: bool,
     pub stage_live: Vec<Option<(i32, i32)>>,
     pub page: usize,
+    pub hover_motion: crate::motion_fx::HoverMotion<GalleryHit>,
     pub hovered: Option<GalleryHit>,
     pub hits: Vec<(GalleryHit, D2D_RECT_F)>,
     /// Physical DIP rects where live `DwmRegisterThumbnail` destinations should be positioned.
@@ -92,9 +99,15 @@ impl Default for WindowGalleryState {
             show_app_windows: false,
             switch_pill_x: Spring::new(0.0),
             switch_pill_init: false,
+            stage_backs: Default::default(),
+            stage_frames: Default::default(),
+            stage_reduced: false,
+            stage_caption: None,
+            stage_focus: Default::default(),
             stage_right_side: false,
             stage_live: Vec::new(),
             page: 0,
+            hover_motion: Default::default(),
             hovered: None,
             hits: Vec::new(),
             thumb_slots: Vec::new(),
@@ -200,7 +213,7 @@ fn synth_window_glass_fallback(
             }
         }
     }
-    IconBitmap { width: w, height: h, bgra }
+    IconBitmap { width: w, height: h, bgra: bgra.into() }
 }
 
 // Use native capitalization when the title is just the app name, never a document title.
@@ -213,6 +226,8 @@ fn stage_label(item: &GalleryCardItem) -> &str {
 const STAGE_WIDTH: f32 = 124.;
 const STAGE_HEIGHT: f32 = 102.;
 const STAGE_GAP: f32 = 34.;
+const STAGE_CAPTION_GAP: f32 = 5.;
+const STAGE_CAPTION_HEIGHT: f32 = 19.;
 const STAGE_PITCH: f32 = STAGE_HEIGHT + STAGE_GAP;
 pub(crate) const STAGE_RADIUS: f32 = 3.;
 
@@ -222,60 +237,63 @@ fn stage_fit(sw: f32, sh: f32, width: f32, height: f32) -> (f32, f32) {
     (sw * scale, sh * scale)
 }
 
-/// Row position relative to the middle of the stack, normalized to -1..1.
-pub fn stage_row(index: usize, count: usize) -> f32 {
-    if count < 2 { 0. } else { 2. * index as f32 / (count - 1) as f32 - 1. }
-}
+const STAGE_ZOOM: f32 = 0.14;
 
-/// Source X, top and height at a given screen X. Both render paths share this projection.
-pub fn stage_column(x: f32, row: f32, right: bool, hover: bool) -> (f32, f32, f32) {
-    let t = if right { 1. - x } else { x };
-    let k = if hover { 0.065 } else { 0.105 };
-    let height = 1. - k * t.clamp(0., 1.);
-    let top = (1. - height) * 0.5 - row * (t - 0.5) * if hover { 0.055 } else { 0.092 };
-    let u = t * (1. - k) / height;
-    (if right { 1. - u } else { u }, top, height)
+fn stage_spacing(height: f32, content: f32, count: usize) -> (f32, f32) {
+    // Keep the first shadow and the final caption inside a short rail.
+    let gaps = count.saturating_sub(1) as f32;
+    let gap = ((height - content - 50.) / gaps.max(1.)).clamp(STAGE_GAP, 40.);
+    ((height - content - gap * gaps) * 0.5 - 9., gap)
 }
 
 #[test]
-fn stage_angles_mirror_around_the_stack_center() {
-    let top = stage_column(1., stage_row(0, 3), false, false);
-    let bottom = stage_column(1., stage_row(2, 3), false, false);
-    assert!(top.1 > 0.095 && bottom.1.abs() < 0.01 && top.2 == bottom.2);
-    assert_eq!(top.1, stage_column(0., -1., true, false).1);
-    assert_eq!(stage_row(0, 1), 0.);
-}
-
-// Keep only a narrow lip below the projected window, including on the right rail.
-const STAGE_BADGE_SIZE: f32 = 30.;
-const STAGE_BADGE_OVERHANG: f32 = 3.;
-
-fn stage_badge(card: D2D_RECT_F, row: f32, right: bool, hover: bool) -> D2D_RECT_F {
-    let (_, top, span) = stage_column(0., row, right, hover);
-    let corner = card.top + (top + span) * (card.bottom - card.top);
-    let left = card.left - 7.;
-    let bottom = corner + STAGE_BADGE_OVERHANG;
-    D2D_RECT_F { left, top: bottom - STAGE_BADGE_SIZE, right: left + STAGE_BADGE_SIZE, bottom }
-}
-
-#[test]
-fn badge_overlaps_projected_lower_left_on_both_rails() {
-    let card = D2D_RECT_F { left: 18., top: 42., right: 142., bottom: 112. };
-    for right in [true, false] {
-        for hover in [true, false] {
-            for row in [-1., 0., 1.] {
-                let badge = stage_badge(card, row, right, hover);
-                let (_, top, span) = stage_column(0., row, right, hover);
-                let corner = card.top + (top + span) * 70.;
-                assert!((badge.bottom - corner - 3.).abs() < 0.001);
-                assert!((corner - badge.top - 27.).abs() < 0.001);
-                assert_eq!((badge.left, badge.right), (card.left - 7., card.left + 23.));
+fn stage_caption_and_close_fit_on_short_rails() {
+    for count in 1..=5 {
+        let height = STAGE_PITCH * count as f32 + 16.;
+        for h in [62., 90., STAGE_HEIGHT] {
+            let (top, gap) = stage_spacing(height, h * count as f32, count);
+            for i in 0..count {
+                let y = top + i as f32 * (h + gap);
+                let card = stage_rect(26., y, STAGE_WIDTH, h, 1.);
+                assert!(card.top >= 0. && card.left > 16. && card.right + 16. < STAGE_WIDTH + 52.);
+                let bottom = card.bottom + STAGE_CAPTION_GAP + STAGE_CAPTION_HEIGHT;
+                assert!(bottom < height && bottom < y + h + gap);
+                assert!((card.right - card.left - STAGE_WIDTH * 1.14).abs() < 0.001);
             }
         }
     }
 }
 
-fn render_stage_perspective_card(
+fn stage_rect(x: f32, y: f32, w: f32, h: f32, progress: f32) -> D2D_RECT_F {
+    let grow = STAGE_ZOOM * progress * 0.5;
+    D2D_RECT_F {
+        left: x - w * grow, top: y - h * grow,
+        right: x + w + w * grow, bottom: y + h + h * grow,
+    }
+}
+
+const STAGE_BADGE_SIZE: f32 = 30.;
+const STAGE_BADGE_OVERHANG: f32 = 3.;
+
+fn stage_badge(card: D2D_RECT_F) -> D2D_RECT_F {
+    let left = card.left - 7.;
+    let bottom = card.bottom + STAGE_BADGE_OVERHANG;
+    D2D_RECT_F { left, top: bottom - STAGE_BADGE_SIZE, right: left + STAGE_BADGE_SIZE, bottom }
+}
+
+#[test]
+fn badge_stays_on_lower_left_during_zoom() {
+    for progress in [0., 0.5, 1.] {
+        let card = stage_rect(26., 42., 124., 70., progress);
+        let badge = stage_badge(card);
+        assert!((badge.bottom - card.bottom - 3.).abs() < 0.001);
+        assert!((card.bottom - badge.top - 27.).abs() < 0.001);
+        assert_eq!(badge.left, card.left - 7.);
+        assert!((badge.right - card.left - 23.).abs() < 0.001);
+    }
+}
+
+fn render_stage_card(
     src: &IconBitmap,
     hollow: bool,
     out_w: u32,
@@ -283,7 +301,6 @@ fn render_stage_perspective_card(
     right_side: bool,
     hovered: bool,
     dim_back: bool,
-    row: f32,
     finish: Finish,
     light_panel: bool,
 ) -> IconBitmap {
@@ -299,13 +316,6 @@ fn render_stage_perspective_card(
     let sh = src.height.max(1) as f32;
     let sw_u = src.width as usize;
     let sh_u = src.height as usize;
-
-    // Evaluate UNCLAMPED card local coordinates `(u_proj, v_card)` so pixels inside the `pad`
-    // shadow margin cleanly fall OUTSIDE `[0, 1]^2` instead of smearing the card's left/right border!
-    let map_uv = |lx: f32, ly: f32| -> (f32, f32, f32) {
-        let (u, top, height) = stage_column(lx / cw, row, right_side, hovered);
-        (u, (ly / ch - top) / height, height)
-    };
 
     // Signed distance to rounded rectangle in `[0, cw] x [0, ch]`
     let rounded_sdf = |ux: f32, vy: f32| -> f32 {
@@ -340,8 +350,7 @@ fn render_stage_perspective_card(
 
             // 1. Soft multi-layer macOS drop shadow (offset down by +4px, slight inward shift)
             let sh_dx = if right_side { -1.0 } else { 1.0 };
-            let (su, sv, _) = map_uv(lx - sh_dx, ly - 3.0);
-            let sh_sdf = rounded_sdf(su * cw, sv * ch);
+            let sh_sdf = rounded_sdf(lx - sh_dx, ly - 3.0);
             let mut out_r = 0.0f32;
             let mut out_g = 0.0f32;
             let mut out_b = 0.0f32;
@@ -353,13 +362,12 @@ fn render_stage_perspective_card(
                     * if hovered { 1.15 } else if dim_back { 0.68 } else { 1. };
             }
 
-            // 2. Main 3D tilted card pixel
-            let (u_proj, v_card, _) = map_uv(lx, ly);
-            let sdf = rounded_sdf(u_proj * cw, v_card * ch);
+            let v_card = ly / ch;
+            let sdf = rounded_sdf(lx, ly);
             if sdf <= 0.75 {
                 let cov = (0.5 - sdf * 0.82).clamp(0., 1.);
                 // Bilinear sample from `src`
-                let fx = (u_proj * (sw - 1.0)).clamp(0.0, sw - 1.0);
+                let fx = (lx / cw * (sw - 1.0)).clamp(0.0, sw - 1.0);
                 let fy = (v_card * (sh - 1.0)).clamp(0.0, sh - 1.0);
                 let x0 = fx.floor() as usize;
                 let y0 = fy.floor() as usize;
@@ -391,12 +399,6 @@ fn render_stage_perspective_card(
                 let mut sb = bilerp(|c| c.2) * dim_mul;
                 let mut sa = bilerp(|c| c.3);
 
-                // Subtle Liquid/Frost glass top-edge sheen + slight inward depth shading
-                let t_in = if right_side { 1.0 - (lx / cw) } else { lx / cw }.clamp(0.0, 1.0);
-                let depth_shade = 1.0 - t_in * if hovered { 0.018 } else { 0.04 };
-                sr *= depth_shade;
-                sg *= depth_shade;
-                sb *= depth_shade;
                 if matches!(finish, Finish::Liquid | Finish::Frost) && v_card < 0.25 {
                     let gloss = (1.0 - v_card / 0.25) * 8.0 * sa;
                     sr = (sr + gloss).min(255.0);
@@ -438,7 +440,7 @@ fn render_stage_perspective_card(
     IconBitmap {
         width: total_w,
         height: total_h,
-        bgra: dst,
+        bgra: dst.into(),
     }
 }
 
@@ -468,6 +470,24 @@ impl WindowGalleryState {
         } else {
             11.0
         }
+    }
+
+    /// Separate springs preserve velocity when crossing rows or reversing mid-flight.
+    pub fn step_stage_focus(&mut self, dt: f64, reduced: bool) -> bool {
+        if let Some(GalleryHit::Card(i) | GalleryHit::CloseCard(i)) = self.hovered {
+            self.stage_caption = Some(i);
+        }
+        self.stage_reduced = reduced;
+        let mut moving = false;
+        for (i, spring) in self.stage_focus.iter_mut().enumerate() {
+            let active = matches!(self.hovered, Some(GalleryHit::Card(k) | GalleryHit::CloseCard(k)) if i == k);
+            if reduced {
+                *spring = Spring::default();
+            } else {
+                moving |= spring.step(if active { 1. } else { 0. }, dt, if active { 32. } else { 38. });
+            }
+        }
+        moving
     }
 
     /// Steps the sliding macOS `Alt+Tab` selection squircle spring; returns true while moving.
@@ -505,8 +525,8 @@ impl WindowGalleryState {
             GalleryMode::Stage => {
                 let max_visible = ((work_h as f32 - 120.0) / 130.0).floor().clamp(1.0, 5.0) as usize;
                 let visible = self.cards.len().min(max_visible).max(1);
-                let h = (visible as f32) * STAGE_PITCH + 12.;
-                (STAGE_WIDTH + 36., h.min((work_h as f32 - 64.0).max(150.0)))
+                let h = (visible as f32) * STAGE_PITCH + 16.;
+                (STAGE_WIDTH + 52., h.min((work_h as f32 - 64.0).max(150.0)))
             }
             GalleryMode::Preview | GalleryMode::Overview => {
                 let metrics = gallery_metrics(self.mode, self.cards.len(), work_w, work_h);
@@ -558,7 +578,7 @@ impl WindowGalleryState {
                 self.render_macos_overview(dev, rt, width, height, work_w, work_h, prefs, system_light, high_contrast, dark_ink, live_bmp)
             }
             GalleryMode::Stage => {
-                self.render_macos_stage(dev, rt, width, height, prefs, system_light, high_contrast)
+                self.render_stage(dev, rt, width, height, prefs, system_light, high_contrast)
             }
             GalleryMode::Preview => {
                 self.render_preview_sheet(dev, rt, width, height, work_w, work_h, prefs, system_light, high_contrast, dark_ink, live_bmp)
@@ -677,13 +697,17 @@ impl WindowGalleryState {
                 bottom: row_top + 84.0,
             };
             self.hits.push((GalleryHit::AppGroup(g_idx), hit_r));
-            if self.hovered == Some(GalleryHit::AppGroup(g_idx)) && g_idx != self.selected_app {
-                let hb = unsafe { rt.CreateSolidColorBrush(&d2d_color(pal.hover), None)? };
+            let hover = self.hover_motion.amount(GalleryHit::AppGroup(g_idx))
+                .max(self.hover_motion.amount(GalleryHit::CloseAppWindow(g_idx)));
+            if hover > 0. && g_idx != self.selected_app {
+                let mut tint = pal.hover;
+                tint.a = (tint.a as f32 * hover).round() as u8;
+                let hb = unsafe { rt.CreateSolidColorBrush(&d2d_color(tint), None)? };
                 unsafe {
                     rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: hit_r, radiusX: 18.0, radiusY: 18.0 }, &hb);
                 }
             }
-            let icon_sz = if g_idx == self.selected_app { 62.0 } else { 56.0 };
+            let icon_sz = if g_idx == self.selected_app { 62. } else { 56. + 3. * hover };
             let ir = D2D_RECT_F {
                 left: cx - icon_sz * 0.5,
                 top: row_top + (84.0 - icon_sz) * 0.5,
@@ -784,7 +808,7 @@ impl WindowGalleryState {
                 };
                 self.hits.push((GalleryHit::Card(i), card));
                 let is_sel = i == self.selected;
-                let hv = if self.hovered == Some(GalleryHit::Card(i)) { 1.0 } else { 0.0 };
+                let hv = self.hover_motion.amount(GalleryHit::Card(i));
                 widgets::draw_tool_button(
                     dev,
                     rt,
@@ -827,7 +851,7 @@ impl WindowGalleryState {
                     top: card.bottom - 26., bottom: card.bottom - 2.,
                 };
                 self.hits.push((close, close_r));
-                let hover = if self.hovered == Some(close) { 1. } else { 0. };
+                let hover = self.hover_motion.amount(close);
                 widgets::draw_tool_button(dev, rt, close_r, "\u{E711}", 11., FontWeight::Normal,
                     FontFace::Symbol, pal.ink, pal.hover, None, hover, 6.)?;
                 draw_text_aligned(
@@ -925,7 +949,7 @@ impl WindowGalleryState {
         )?;
         let dr = D2D_RECT_F { left: pill.right - 38.0, top: pill.top + 7.0, right: pill.right - 10.0, bottom: pill.bottom - 7.0 };
         self.hits.push((GalleryHit::Dismiss, dr));
-        let dhv = if self.hovered == Some(GalleryHit::Dismiss) { 1.0 } else { 0.0 };
+        let dhv = self.hover_motion.amount(GalleryHit::Dismiss);
         widgets::draw_tool_button(dev, rt, dr, "\u{E711}", 12.0, FontWeight::Normal, FontFace::Symbol, pill_pal.ink, pill_pal.hover, None, dhv, 14.0)?;
 
         // Spacious airy grid of Mission Control window cards
@@ -965,8 +989,8 @@ impl WindowGalleryState {
             };
             self.hits.push((GalleryHit::Card(idx), card));
             let is_sel = idx == self.selected;
-            let is_hov = self.hovered == Some(GalleryHit::Card(idx))
-                || self.hovered == Some(GalleryHit::CloseCard(idx));
+            let hover = self.hover_motion.amount(GalleryHit::Card(idx))
+                .max(self.hover_motion.amount(GalleryHit::CloseCard(idx)));
 
             let thumb_r = D2D_RECT_F {
                 left: card.left,
@@ -991,7 +1015,7 @@ impl WindowGalleryState {
                     if is_sel { Rgba::from_argb(0xEFF9_F9FB) } else { Rgba::from_argb(0xCCE6_EEF9) }
                 }
                 Finish::Liquid => {
-                    if is_sel { Rgba::from_argb(0xA824_334C) } else if is_hov { Rgba::from_argb(0x941E_2A40) } else { Rgba::from_argb(0x8217_2236) }
+                    if is_sel { Rgba::from_argb(0xA824_334C) } else { Rgba::from_argb(0x8217_2236).lerp(Rgba::from_argb(0x941E_2A40), hover) }
                 }
                 Finish::Clear => {
                     if is_sel { Rgba::from_argb(0x8824_3046) } else { Rgba::from_argb(0x6416_2030) }
@@ -1002,10 +1026,8 @@ impl WindowGalleryState {
             };
             let bd_col = if is_sel {
                 Rgba::from_argb(0xFF60_A5FA)
-            } else if is_hov {
-                Rgba::from_argb(0x99FF_FFFF)
             } else {
-                Rgba::from_argb(0x44FF_FFFF)
+                Rgba::from_argb(0x44FF_FFFF).lerp(Rgba::from_argb(0x99FF_FFFF), hover)
             };
             let tb = unsafe { rt.CreateSolidColorBrush(&d2d_color(bg_col), None)? };
             let tbd = unsafe { rt.CreateSolidColorBrush(&d2d_color(bd_col), None)? };
@@ -1028,12 +1050,8 @@ impl WindowGalleryState {
             draw_app_art(dev, rt, sm_ir, &item.app_name, item.icon.as_ref())?;
 
             self.hits.push((GalleryHit::CloseCard(idx), close_r));
-            let chv = if self.hovered == Some(GalleryHit::CloseCard(idx)) { 1.0 } else { 0.0 };
-            let cbg = Some(if chv > 0.5 {
-                Rgba::from_argb(0xE0DC_2626)
-            } else {
-                Rgba::from_argb(0xAA0F_172A)
-            });
+            let chv = self.hover_motion.amount(GalleryHit::CloseCard(idx));
+            let cbg = Some(Rgba::from_argb(0xAA0F_172A).lerp(Rgba::from_argb(0xE0DC_2626), chv));
             widgets::draw_tool_button(dev, rt, close_r, "\u{E711}", 10.5, FontWeight::Normal, FontFace::Symbol, Rgba::WHITE, pill_pal.hover, cbg, chv, 11.0)?;
 
             let title = if item.window.title.is_empty() {
@@ -1068,14 +1086,7 @@ impl WindowGalleryState {
         Ok(())
     }
 
-    /// Authentic macOS Stage Manager (`media_1798649190441_fa86fdc1.jpg` reference):
-    /// - Frameless floating 3D Y-axis perspective-tilted live window cards directly over desktop,
-    /// - Stacked tilted 2nd card peeking cleanly behind multi-window apps,
-    /// - User-selected Finish specular glass rim (Liquid / Frost / Black / Clear),
-    /// - Signature floating `34×34` REAL app icon straddling the bottom-left corner with soft shadow,
-    /// - Zero cluttered dark box or resting text bar; clean hover glow + floating `×` close + hover tooltip!
-    #[allow(clippy::too_many_arguments)]
-    fn render_macos_stage(
+    fn render_stage(
         &mut self,
         dev: &GraphicsDevice,
         rt: &ID2D1RenderTarget,
@@ -1087,150 +1098,159 @@ impl WindowGalleryState {
     ) -> Result<()> {
         let light_panel = prefs.is_light_panel(system_light);
         let right_side = self.stage_right_side;
-        let max_cards = ((height - 12.) / STAGE_PITCH).floor().clamp(1.0, 5.0) as usize;
+        let max_cards = ((height - 15.) / STAGE_PITCH).floor().clamp(1.0, 5.0) as usize;
         let visible = self.cards.len().min(max_cards);
         if visible == 0 {
             return Ok(());
         }
-        let max_w = (width - 36.).clamp(1., STAGE_WIDTH);
+        let max_w = (width - 52.).clamp(1., STAGE_WIDTH);
         let sizes: Vec<_> = self.cards[..visible].iter().enumerate().map(|(i, item)| {
             let (sw, sh) = self.stage_live.get(i).copied().flatten()
                 .or_else(|| item.preview.as_ref().map(|p| (p.width as i32, p.height as i32)))
                 .unwrap_or((180, 126));
             stage_fit(sw.max(1) as f32, sh.max(1) as f32, max_w, STAGE_HEIGHT)
         }).collect();
-        let total_h = sizes.iter().map(|(_, h)| h).sum::<f32>() + (visible - 1) as f32 * STAGE_GAP;
-        // Reserve the lower edge for the last badge, without moving rows on hover.
-        let mut cy = (height - total_h) * 0.5 - 12.;
+        let content = sizes.iter().map(|(_, h)| h).sum::<f32>();
+        let (mut cy, gap) = stage_spacing(height, content, visible);
 
         for (i, (w, h)) in sizes.into_iter().enumerate() {
             let is_hov = self.hovered == Some(GalleryHit::Card(i))
                 || self.hovered == Some(GalleryHit::CloseCard(i));
-            let zoom = if is_hov { 1.025 } else { 1. };
-            let x = if right_side { width - 18. - w } else { 18. };
-            let cx = x + w * 0.5;
-            let center_y = cy + h * 0.5;
-            cy += h + STAGE_GAP;
-            let card = D2D_RECT_F {
-                left: cx - w * zoom * 0.5,
-                top: center_y - h * zoom * 0.5,
-                right: cx + w * zoom * 0.5,
-                bottom: center_y + h * zoom * 0.5,
-            };
+            let progress = self.stage_focus[i].position as f32;
+            let x = if right_side { width - 26. - w } else { 26. };
+            let card = stage_rect(x, cy, w, h, progress);
+            let target = stage_rect(x, cy, w, h, if self.stage_reduced { 0. } else { 1. });
+            cy += h + gap;
             self.hits.push((GalleryHit::Card(i), card));
 
-            let row = stage_row(i, visible);
             let item = &self.cards[i];
             let group_wins = self.app_groups.get(i).map(|g| &g.windows);
             let group_count = group_wins.map_or(1, Vec::len);
 
-            let pad = 12.0f32;
-            let cw_u = (card.right - card.left).round().max(1.0) as u32;
-            let ch_u = (card.bottom - card.top).round().max(1.0) as u32;
+            let zoom = 1. + STAGE_ZOOM * progress;
+            let pad = 12. * zoom;
+            let cw_u = w.round().max(1.) as u32;
+            let ch_u = h.round().max(1.) as u32;
 
             // A second opaque bitmap on this plane would cover the live DWM surface below.
             let live = self.stage_live.get(i).copied().flatten().is_some();
             if group_count > 1 && !high_contrast && !live {
-                let back_src = group_wins
-                    .and_then(|ws| ws.get(1))
-                    .and_then(|w| w.preview.clone())
-                    .unwrap_or_else(|| synth_window_glass_fallback(160, 112, prefs.finish, light_panel));
-                let (bw, bh) = stage_fit(back_src.width.max(1) as f32, back_src.height.max(1) as f32,
-                    cw_u as f32 * 0.9, ch_u as f32 * 0.9);
-                let (bw, bh) = (bw.round().max(1.) as u32, bh.round().max(1.) as u32);
-                let warped_back = render_stage_perspective_card(
-                    &back_src,
-                    false,
-                    bw,
-                    bh,
-                    right_side,
-                    false,
-                    true,
-                    row,
-                    prefs.finish,
-                    light_panel,
-                );
+                let back = self.stage_backs[i].get_or_insert_with(|| {
+                    let back_src = group_wins
+                        .and_then(|ws| ws.get(1))
+                        .and_then(|w| w.preview.clone())
+                        .unwrap_or_else(|| synth_window_glass_fallback(160, 112, prefs.finish, light_panel));
+                    let (bw, bh) = stage_fit(back_src.width.max(1) as f32, back_src.height.max(1) as f32,
+                        cw_u as f32 * 0.9, ch_u as f32 * 0.9);
+                    let (bw, bh) = (bw.round().max(1.) as u32, bh.round().max(1.) as u32);
+                    render_stage_card(
+                        &back_src,
+                        false,
+                        bw,
+                        bh,
+                        right_side,
+                        false,
+                        true,
+                        prefs.finish,
+                        light_panel,
+                    )
+                });
+                let (bw, bh) = (back.width - 24, back.height - 24);
                 let bx_shift = if right_side { -12.0 } else { 14.0 };
                 let br = D2D_RECT_F {
                     left: card.left + bx_shift - pad,
-                    top: card.top - 7.0 - pad,
-                    right: card.left + bx_shift + bw as f32 + pad,
-                    bottom: card.top - 7.0 + bh as f32 + pad,
+                    top: card.top - 3.0 - pad,
+                    right: card.left + bx_shift + bw as f32 * zoom + pad,
+                    bottom: card.top - 3.0 + bh as f32 * zoom + pad,
                 };
-                draw_icon_bitmap(rt, br, &warped_back)?;
+                draw_icon_bitmap(rt, br, back)?;
             }
 
-            // 2. Front 3D-tilted real window thumbnail (or finish-matched miniature glass window)
-            let fallback;
-            let front_src = if live {
-                // The DWM image is behind this surface. Only paint the glass rim and controls here.
-                fallback = IconBitmap { width: 1, height: 1, bgra: vec![0; 4] };
-                &fallback
-            } else if let Some(src) = &item.preview {
-                src
-            } else {
-                fallback = synth_window_glass_fallback(180, 126, prefs.finish, light_panel);
-                &fallback
-            };
-            let warped = render_stage_perspective_card(
-                front_src,
-                live,
-                cw_u,
-                ch_u,
-                right_side,
-                is_hov,
-                false,
-                row,
-                prefs.finish,
-                light_panel,
-            );
+            let slot = &mut self.stage_frames[i];
+            if !matches!(slot, Some((active, light, _)) if *active == is_hov && *light == light_panel) {
+                let fallback;
+                let front_src = if live {
+                    // The DWM image is behind this surface. Only paint the glass rim and controls here.
+                    fallback = IconBitmap { width: 1, height: 1, bgra: vec![0; 4].into() };
+                    &fallback
+                } else if let Some(src) = &item.preview {
+                    src
+                } else {
+                    fallback = synth_window_glass_fallback(180, 126, prefs.finish, light_panel);
+                    &fallback
+                };
+                let frame = render_stage_card(
+                    front_src,
+                    live,
+                    cw_u,
+                    ch_u,
+                    right_side,
+                    is_hov,
+                    false,
+                    prefs.finish,
+                    light_panel,
+                );
+                *slot = Some((is_hov, light_panel, frame));
+            }
+            let frame = &slot.as_ref().unwrap().2;
             let draw_r = D2D_RECT_F {
                 left: card.left - pad,
                 top: card.top - pad,
                 right: card.right + pad,
                 bottom: card.bottom + pad,
             };
-            draw_icon_bitmap(rt, draw_r, &warped)?;
+            draw_icon_bitmap(rt, draw_r, frame)?;
 
             if live {
                 self.thumb_slots.push((i, card));
             }
 
-            let icon_r = stage_badge(card, row, right_side, is_hov);
+            let icon_r = stage_badge(card);
             self.hits.push((GalleryHit::Card(i), icon_r));
             draw_app_art(dev, rt, icon_r, &item.app_name, item.icon.as_ref())?;
 
             // 4. Hover-only floating `×` close pill & minimalist app-name tooltip
             if is_hov {
-                let close_x = if right_side { card.left - 14. } else { card.right - 2. };
+                // Anchor the close target beyond the resting card so it cannot move under a click.
+                let edge = if right_side { x.min(target.left + 8.) } else { (x + w).max(target.right - 8.) };
+                let close_x = if right_side { edge - 20. } else { edge + 4. };
                 let close_r = D2D_RECT_F {
-                    left: close_x, top: card.top + 4., right: close_x + 16., bottom: card.top + 20.,
+                    left: close_x, top: target.top + 4., right: close_x + 16., bottom: target.top + 20.,
                 };
                 self.hits.push((GalleryHit::CloseCard(i), D2D_RECT_F {
-                    left: close_r.left - 4., top: close_r.top - 4.,
-                    right: close_r.right + 4., bottom: close_r.bottom + 4.,
+                    left: if right_side { close_x - 4. } else { x + w },
+                    top: target.top,
+                    right: if right_side { x } else { close_x + 20. },
+                    bottom: target.top + 24.,
                 }));
                 draw_floating_close(dev, rt, close_r, self.hovered == Some(GalleryHit::CloseCard(i)))?;
 
+            }
+            if is_hov || (progress > 0.01 && self.stage_caption == Some(i)) {
+                let opacity = if self.stage_reduced { 1. } else { (progress * 1.6).min(1.) };
+                let fade = |mut c: Rgba| {
+                    c.a = (c.a as f32 * opacity).round() as u8;
+                    c
+                };
                 let label = stage_label(item);
                 let fmt = dev.ui_format(11., FontWeight::Medium)?;
                 let (text_w, _) = dev.measure_text(label, &fmt, 640., 19.);
-                let pill_l = (card.left + 19.).min(width - 60.);
-                // The caption stays below the preview independently of badge overlap.
-                let pill_top = icon_r.bottom - STAGE_BADGE_OVERHANG + 5.;
+                let pill_w = (text_w.ceil() + 16.).min(width - 10.);
+                let pill_l = ((card.left + card.right - pill_w) * 0.5).clamp(5., width - 5. - pill_w);
+                let pill_top = card.bottom + STAGE_CAPTION_GAP;
                 let pill = D2D_RECT_F {
-                    left: pill_l, top: pill_top,
-                    right: (pill_l + text_w.ceil() + 16.).min(width - 5.),
-                    bottom: pill_top + 19.,
+                    left: pill_l, top: pill_top, right: pill_l + pill_w, bottom: pill_top + STAGE_CAPTION_HEIGHT,
                 };
-                self.hits.push((GalleryHit::Card(i), pill));
+                if is_hov {
+                    self.hits.push((GalleryHit::Card(i), D2D_RECT_F { top: card.bottom, ..pill }));
+                }
                 let pbg = unsafe {
                     rt.CreateSolidColorBrush(
-                        &d2d_color(if light_panel { Rgba::from_argb(0xEFF9_F9FB) } else { Rgba::from_argb(0xC822_2226) }),
+                        &d2d_color(fade(if light_panel { Rgba::from_argb(0xEFF9_F9FB) } else { Rgba::from_argb(0xC822_2226) })),
                         None,
                     )?
                 };
-                let pbd = unsafe { rt.CreateSolidColorBrush(&d2d_color(Rgba::from_argb(0x40FF_FFFF)), None)? };
+                let pbd = unsafe { rt.CreateSolidColorBrush(&d2d_color(fade(Rgba::from_argb(0x40FF_FFFF))), None)? };
                 let prr = D2D1_ROUNDED_RECT { rect: pill, radiusX: 7.0, radiusY: 7.0 };
                 unsafe {
                     rt.FillRoundedRectangle(&prr, &pbg);
@@ -1243,7 +1263,7 @@ impl WindowGalleryState {
                     D2D_RECT_F { left: pill.left + 6.0, top: pill.top, right: pill.right - 6.0, bottom: pill.bottom },
                     11.0,
                     FontWeight::Medium,
-                    if light_panel { Rgba::from_argb(0xFF1A_202C) } else { Rgba::WHITE },
+                    fade(if light_panel { Rgba::from_argb(0xFF1A_202C) } else { Rgba::WHITE }),
                     DWRITE_TEXT_ALIGNMENT_CENTER,
                 )?;
             }
@@ -1349,7 +1369,7 @@ impl WindowGalleryState {
             };
             self.hits.push((GalleryHit::Card(idx), card));
 
-            let hv = if self.hovered == Some(GalleryHit::Card(idx)) { 1.0 } else { 0.0 };
+            let hv = self.hover_motion.amount(GalleryHit::Card(idx));
             widgets::draw_tool_button(dev, rt, card, "", 13.0, FontWeight::Normal, FontFace::Ui, pal.ink, pal.hover, None, hv, 13.0)?;
 
             let inner = D2D_RECT_F {
@@ -1381,7 +1401,7 @@ impl WindowGalleryState {
                 bottom: strip_r.bottom - 2.0,
             };
             self.hits.push((GalleryHit::CloseCard(idx), close_r));
-            let chv = if self.hovered == Some(GalleryHit::CloseCard(idx)) { 1.0 } else { 0.0 };
+            let chv = self.hover_motion.amount(GalleryHit::CloseCard(idx));
             widgets::draw_tool_button(dev, rt, close_r, "\u{E711}", 11.0, FontWeight::Normal, FontFace::Symbol, pal.ink, pal.hover, None, chv, 6.0)?;
 
             let title = if item.window.title.is_empty() {
@@ -1539,16 +1559,16 @@ mod tests {
     }
 
     #[test]
-    fn stage_perspective_card_produces_tilted_transparent_edges() {
+    fn stage_flat_card_has_level_edges_and_transparent_padding() {
         let src = synth_window_glass_fallback(160, 112, Finish::Liquid, true);
-        let warped = render_stage_perspective_card(&src, false, 148, 104, false, false, false, 0., Finish::Liquid, true);
+        let warped = render_stage_card(&src, false, 148, 104, false, false, false, Finish::Liquid, true);
         assert_eq!(warped.width, 148 + 24);
         assert_eq!(warped.height, 104 + 24);
-        // Center must be opaque, while right-edge top corner recedes into transparent space
+        // Center must be opaque, including near the top edge
         let mid = ((warped.height / 2) * warped.width + (warped.width / 2)) as usize * 4;
         assert!(warped.bgra[mid + 3] > 180);
-        let top_right = (13 * warped.width + (warped.width - 14)) as usize * 4;
-        assert!(warped.bgra[top_right + 3] < 80, "inward top corner should recede in 3D perspective");
+        let top_right = (14 * warped.width + (warped.width - 20)) as usize * 4;
+        assert!(warped.bgra[top_right + 3] > 180, "top edge must stay level");
         // Left & right padding margins outside the card must NEVER smear border pixels!
         let left_pad = ((warped.height / 2) * warped.width + 2) as usize * 4;
         let right_pad = ((warped.height / 2) * warped.width + (warped.width - 2)) as usize * 4;
@@ -1581,8 +1601,8 @@ fn stage_fit_keeps_all_source_edges_and_uniform_scale() {
 
 #[test]
 fn stage_bitmap_preserves_all_four_edge_markers() {
-    let mut src = IconBitmap { width: 240, height: 120, bgra: vec![0; 240 * 120 * 4] };
-    for (i, pixel) in src.bgra.chunks_exact_mut(4).enumerate() {
+    let mut src = IconBitmap { width: 240, height: 120, bgra: vec![0; 240 * 120 * 4].into() };
+    for (i, pixel) in std::sync::Arc::make_mut(&mut src.bgra).chunks_exact_mut(4).enumerate() {
         let (x, y) = (i % 240, i / 240);
         pixel.copy_from_slice(match (x, y) {
             (0..=7, _) => &[255, 0, 0, 255],
@@ -1593,8 +1613,8 @@ fn stage_bitmap_preserves_all_four_edge_markers() {
         });
     }
     for right in [true, false] {
-        for row in [-1., 0., 1.] {
-            let image = render_stage_perspective_card(&src, false, 124, 62, right, false, false, row, Finish::Liquid, false);
+        for hover in [true, false] {
+            let image = render_stage_card(&src, false, 124, 62, right, hover, false, Finish::Liquid, false);
             for marker in [[true, false, false], [false, true, false], [false, false, true], [true, false, true]] {
                 assert!(image.bgra.chunks_exact(4).any(|p| [p[0] > 220, p[1] > 220, p[2] > 220] == marker));
             }
@@ -1603,20 +1623,30 @@ fn stage_bitmap_preserves_all_four_edge_markers() {
 }
 
 #[test]
-fn stage_taper_matches_reference_and_hover_is_flatter() {
-    for row in [-1.,0.,1.] {
-        let normal = stage_column(1., row, false, false);
-        let hover = stage_column(1., row, false, true);
-        assert!((0.88..0.91).contains(&normal.2) && normal.2 < hover.2);
-        assert!((normal.1 + normal.2/2. - 0.5).abs() < 0.05);
-    }
+fn stage_hover_is_reversible_and_reduced_motion_keeps_the_label_target() {
+    let mut state = WindowGalleryState::default();
+    state.hovered = Some(GalleryHit::Card(0));
+    assert!(state.step_stage_focus(0.04, false));
+    let first = state.stage_focus[0].position;
+    assert!(first > 0. && first < 1.);
+    assert_eq!(state.stage_focus[1].position, 0.);
+    state.hovered = Some(GalleryHit::CloseCard(0));
+    state.step_stage_focus(0.02, false);
+    assert!(state.stage_focus[0].position > first);
+    state.hovered = Some(GalleryHit::Card(1));
+    for _ in 0..30 { state.step_stage_focus(0.016, false); }
+    assert_eq!(state.stage_focus[0].position, 0.);
+    assert_eq!(state.stage_focus[1].position, 1.);
+    assert!(!state.step_stage_focus(0.016, true));
+    assert_eq!(state.stage_focus[1].position, 0.);
+    assert_eq!(state.hovered, Some(GalleryHit::Card(1)));
 }
 
 #[test]
 fn live_preview_keeps_a_clear_center_and_antialiased_outline() {
-    let empty = IconBitmap { width: 1, height: 1, bgra: vec![0; 4] };
-    for row in [-1., 0., 1.] {
-        let image = render_stage_perspective_card(&empty, true, 136, 78, false, false, false, row, Finish::Liquid, false);
+    let empty = IconBitmap { width: 1, height: 1, bgra: vec![0; 4].into() };
+    for hover in [true, false] {
+        let image = render_stage_card(&empty, true, 136, 78, false, hover, false, Finish::Liquid, false);
         let alpha = |x: usize, y: usize| image.bgra[(y * image.width as usize + x) * 4 + 3];
         for y in 22..80 { assert_eq!(alpha(80, y), 0); }
         for x in 23..138 {

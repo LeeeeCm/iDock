@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetDC, HDC, ReleaseDC};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use crate::buffers::GlassBuffers;
+use crate::buffers::{FramePixels, GlassBuffers};
 use crate::capture::DesktopPixels;
 use crate::lens::{GlassRegion, LiveLens};
 
@@ -32,7 +32,7 @@ pub struct GlassFrame {
     pub height: usize,
     pub luminance: f64,
     /// Rendered output pixels (`None` means capture failed after 3 retries -> drop frame).
-    pub pixels: Option<Vec<u32>>,
+    pub pixels: Option<Arc<FramePixels>>,
 }
 
 #[derive(Debug)]
@@ -49,7 +49,85 @@ enum WorkerCommand {
         reset: bool,
         jobs: Vec<GlassJob>,
     },
+    Seed(SurfaceId, PixelRect, Vec<u32>, std::time::Instant),
+    Reclaim,
     Shutdown,
+}
+
+// Transparent menu bars need contrast only. The UI samples unpainted
+// pixels from the strip, so they do not require a Magnifier device.
+fn menu_strip(job: &GlassJob) -> bool {
+    job.id < 1000 && job.id % 10 == 3 && job.region.material == idock_core::preferences::Finish::Clear
+}
+
+struct Group {
+    first: usize,
+    second: Option<usize>,
+    bounds: PixelRect,
+}
+
+// Only combine adjacent strips. A native Magnifier owns a D3D9 device;
+// changing its source between distant rectangles can return the prior image.
+fn groups_for(jobs: &[GlassJob], filtered: bool) -> Vec<Group> {
+    let mut groups = Vec::<Group>::with_capacity(jobs.len());
+    for (i, job) in jobs.iter().enumerate() {
+        let r = job.region.capture();
+        if filtered && job.id < 1000 {
+            let mut paired = false;
+            for group in &mut groups {
+                let a = jobs[group.first].id;
+                let b = job.id;
+                if group.second.is_some() || a >= 1000 || !(a / 10 == b / 10 && a % 10 == 1 && b % 10 == 2) {
+                    continue;
+                }
+                if let Some(union) = adjacent(group.bounds, r) {
+                    group.second = Some(i);
+                    group.bounds = union;
+                    paired = true;
+                    break;
+                }
+            }
+            if paired { continue; }
+        }
+        groups.push(Group { first: i, second: None, bounds: r });
+    }
+    groups
+}
+
+fn adjacent(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
+    let u = PixelRect::new(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom));
+    let area = |r: PixelRect| i64::from(r.width()) * i64::from(r.height());
+    (a.width() > 0 && b.width() > 0 && a.height() > 0 && b.height() > 0
+        && u.width() <= 32768 && u.height() <= 32768
+        && a.left.max(b.left) - a.right.min(b.right) <= 24
+        && a.top.max(b.top) - a.bottom.min(b.bottom) <= 24
+        && area(u) * 4 <= (area(a) + area(b)) * 5).then_some(u)
+}
+
+fn crop<'a>(src: &'a [u32], bounds: PixelRect, rect: PixelRect, scratch: &'a mut Vec<u32>) -> &'a [u32] {
+    if bounds == rect { return src; }
+    let stride = bounds.width() as usize;
+    let start = (rect.top - bounds.top) as usize * stride + (rect.left - bounds.left) as usize;
+    let width = rect.width() as usize;
+    scratch.clear();
+    scratch.reserve(width * rect.height() as usize);
+    for y in 0..rect.height() as usize {
+        let offset = start + y * stride;
+        scratch.extend_from_slice(&src[offset..offset + width]);
+    }
+    scratch
+}
+
+#[test]
+fn strip_crops_preserve_every_pixel_and_reject_distant_sources() {
+    let a = PixelRect::new(-4, 0, 0, 2);
+    let b = PixelRect::new(0, 0, 4, 3);
+    let u = adjacent(a,b).unwrap();
+    let data: Vec<_> = (0..24).collect();
+    let mut scratch = vec![];
+    assert_eq!(crop(&data, u, a, &mut scratch), &[0,1,2,3,8,9,10,11]);
+    assert_eq!(crop(&data, u, b, &mut scratch), &[4,5,6,7,12,13,14,15,20,21,22,23]);
+    assert!(adjacent(a, PixelRect::new(0, 900, 4, 903)).is_none());
 }
 
 struct Channel {
@@ -60,6 +138,7 @@ struct Channel {
     buffers: Option<GlassBuffers>,
     valid: bool,
     failures: u32,
+    still: u8,
 }
 
 impl Channel {
@@ -76,6 +155,7 @@ impl Channel {
             buffers: None,
             valid: false,
             failures: 0,
+            still: 0,
         }
     }
 
@@ -84,7 +164,9 @@ impl Channel {
         bounds: GlassRegion,
         needs_frame: bool,
         shared_dc: Option<HDC>,
-    ) -> (bool, bool, Option<(f64, Vec<u32>)>) {
+        source: Option<&[u32]>,
+        filtered: bool,
+    ) -> (bool, bool, Option<(f64, Arc<FramePixels>)>) {
         let capture = bounds.capture();
         let cap_len = (capture.width().max(0) as usize) * (capture.height().max(0) as usize);
         let geom = bounds.geometry_key();
@@ -131,13 +213,13 @@ impl Channel {
         let buffers = self.buffers.as_mut().unwrap();
 
         let mut consume = |current: &[u32]| {
-            let (previous, out_pixels) = buffers.split_mut();
-            rendered = !*valid || current != previous;
+            rendered = !*valid || current != buffers.previous();
             changed = *valid && rendered;
             if !rendered {
                 return;
             }
             *valid = false;
+            let (previous, out_pixels) = buffers.split_mut();
             lens.render_into(current, previous, out_pixels);
             previous.copy_from_slice(current);
             *valid = true;
@@ -145,6 +227,8 @@ impl Channel {
 
         let ok = if let Some(ref fx) = self.fixture {
             fx(capture, &mut consume)
+        } else if filtered {
+            source.is_some_and(|pixels| { consume(pixels); true })
         } else if let Some(ref mut sampler) = self.sampler {
             if let Some(dc) = shared_dc {
                 sampler.read_with_dc(dc, capture, consume)
@@ -157,10 +241,18 @@ impl Channel {
 
         if ok {
             self.failures = 0;
+            if rendered {
+                self.still = 0;
+            } else if self.still < 18 {
+                self.still += 1;
+                if self.still == 18 {
+                    buffers.idle();
+                }
+            }
             if rendered || needs_frame {
                 let lum = self.lens.as_ref().unwrap().luminance();
-                let copy = self.buffers.as_ref().unwrap().pixels().to_vec();
-                return (true, changed, Some((lum, copy)));
+                let output = buffers.frame();
+                return (true, changed, Some((lum, output)));
             }
             return (false, changed, None);
         }
@@ -184,9 +276,11 @@ pub struct LiveGlassWorker {
     rx: mpsc::Receiver<SampleBatchResult>,
     thread: Option<JoinHandle<()>>,
     busy: bool,
+    has_channels: bool,
     still_frames: u32,
     epoch: u64,
     reset_pending: bool,
+    compat_pid: Arc<std::sync::atomic::AtomicU32>,
 }
 
 impl LiveGlassWorker {
@@ -200,40 +294,64 @@ impl LiveGlassWorker {
         let (cmd_tx, cmd_rx) = mpsc::channel::<WorkerCommand>();
         let (res_tx, res_rx) = mpsc::channel::<SampleBatchResult>();
 
+        let compat_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let child_pid = compat_pid.clone();
         let thread = thread::Builder::new()
             .name("iDock local glass".into())
             .spawn(move || {
+                let filtered = notify.is_some() && fixture.is_none() && !crate::capture::legacy_capture();
+                let mut underlay = crate::underlay::Scene::default();
+                let mut compat = crate::compat::Fallback::new(child_pid);
+                let mut scratch = Vec::new();
+                let mut pending = None;
                 let mut channels: HashMap<SurfaceId, Channel> = HashMap::new();
-                while let Ok(cmd) = cmd_rx.recv() {
+                loop {
+                    compat.retire();
+                    let cmd = if compat.active() {
+                        match cmd_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                            Ok(cmd) => cmd,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(_) => break,
+                        }
+                    } else if let Ok(cmd) = cmd_rx.recv() { cmd } else { break };
                     match cmd {
+                        WorkerCommand::Seed(id, rect, pixels, taken) => {
+                            pending = Some((id,rect,pixels,taken));
+                        }
+                        WorkerCommand::Reclaim => {
+                            crate::filtered::release_idle_heap();
+                        }
                         WorkerCommand::Shutdown => {
                             channels.clear();
                             break;
                         }
                         WorkerCommand::Sample { epoch, reset, jobs } => {
-                            if reset {
-                                channels.clear();
+                            channels.retain(|id, _| !reset && jobs.iter().any(|job| job.id == *id));
+                            let groups = groups_for(&jobs, filtered);
+                            let seed = pending.take().filter(|(_,_,_,taken)| !reset && taken.elapsed().as_millis()<150);
+                            compat.begin();
+                            if !groups.iter().any(|g| g.second.is_some()) {
+                                scratch = Vec::new();
                             }
-                            channels.retain(|id, _| jobs.iter().any(|j| j.id == *id));
-
                             let mut frames = Vec::new();
                             let mut motion = false;
                             let mut any_rendered = false;
 
                             // Acquire the desktop DC once per batch instead of once per channel.
-                            let shared_dc = if fixture.is_none() && !jobs.is_empty() {
+                            if filtered {
+                                underlay.refresh(notify.unwrap().0, &jobs);
+                            }
+                            let shared_dc = if fixture.is_none() && jobs.iter().any(|j| !filtered || menu_strip(j)) {
                                 let dc = unsafe { GetDC(None) };
                                 if dc.is_invalid() { None } else { Some(dc) }
                             } else {
                                 None
                             };
 
-                            for job in jobs {
-                                let ch = channels
-                                    .entry(job.id)
-                                    .or_insert_with(|| Channel::new(fixture.clone()));
+                            let mut render = |job: &GlassJob, source: Option<&[u32]>| {
+                                let ch = channels.entry(job.id).or_insert_with(|| Channel::new(fixture.clone()));
                                 let (repaint, ch_changed, payload) =
-                                    ch.update(job.region, job.needs_frame, shared_dc);
+                                    ch.update(job.region, job.needs_frame, shared_dc, source, filtered && !menu_strip(job));
                                 motion |= ch_changed;
                                 if repaint {
                                     any_rendered = true;
@@ -252,7 +370,34 @@ impl LiveGlassWorker {
                                         pixels,
                                     });
                                 }
+                            };
+                            for group in groups {
+                                let first = &jobs[group.first];
+                                let mut dispatch = |src: Option<&[u32]>| {
+                                    for idx in [Some(group.first), group.second].into_iter().flatten() {
+                                        let job = &jobs[idx];
+                                        let pixels = src.map(|p| crop(p, group.bounds, job.region.capture(), &mut scratch));
+                                        render(job, pixels);
+                                    }
+                                };
+                                if !filtered || menu_strip(first) {
+                                    dispatch(None);
+                                    continue;
+                                }
+                                if underlay.read(group.bounds, |p| dispatch(Some(p))) {
+                                    continue;
+                                }
+                                if let Some((id,rect,pixels,_))=&seed
+                                    && *id==first.id && *rect==group.bounds && first.needs_frame
+                                {
+                                    dispatch(Some(pixels));
+                                    continue;
+                                }
+                                if !compat.read(notify.unwrap().0, first.id, group.bounds, |p| dispatch(Some(p))) {
+                                    dispatch(None);
+                                }
                             }
+                            compat.finish();
                             if let Some(dc) = shared_dc {
                                 unsafe {
                                     let _ = ReleaseDC(None, dc);
@@ -293,10 +438,36 @@ impl LiveGlassWorker {
             rx: res_rx,
             thread: Some(thread),
             busy: false,
+            has_channels: false,
             still_frames: 0,
             epoch: 0,
             reset_pending: false,
+            compat_pid,
         }
+    }
+
+    /// Save only the future panel footprint before it becomes visible.
+    /// The glass thread performs blur and refraction; a late or resized first
+    /// frame never replaces a current one. The next batch resumes live capture.
+    pub fn seed_popup(&self, id: SurfaceId, r: PixelRect) {
+        if self.compat_pid()!=0 || crate::capture::legacy_capture() || r.width()<=0 || r.height()<=0 {
+            return;
+        }
+        if let Some(tx)=&self.tx {
+            DesktopPixels::new().read(r, |pixels| {
+                let _=tx.send(WorkerCommand::Seed(id,r,pixels.to_vec(),std::time::Instant::now()));
+            });
+        }
+    }
+
+    pub fn reclaim_idle_scratch(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WorkerCommand::Reclaim);
+        }
+    }
+
+    pub fn compat_pid(&self) -> u32 {
+        self.compat_pid.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn is_busy(&self) -> bool {
@@ -324,13 +495,17 @@ impl LiveGlassWorker {
     }
 
     pub fn submit(&mut self, jobs: Vec<GlassJob>) -> bool {
-        if self.busy {
+        // The first empty batch retires the previous channels. Later empty
+        // ticks have no visual work and need no worker or window notification.
+        if self.busy || (jobs.is_empty() && !self.has_channels) {
             return false;
         }
         let Some(ref tx) = self.tx else {
             return false;
         };
         let reset = self.reset_pending;
+        self.has_channels = !jobs.is_empty();
+        if !self.has_channels { self.still_frames = 48; }
         self.reset_pending = false;
         self.busy = true;
         if tx
@@ -434,11 +609,27 @@ mod tests {
             generation: 1,
         };
 
+        let mut next = job.clone();
+        next.region.box_rect = PixelRect::new(124, 0, 164, 40);
+        next.id = 2;
+        assert_eq!(groups_for(&[job.clone(), next.clone()], true).len(), 1);
+        assert_eq!(groups_for(&[job.clone(), next.clone()], false).len(), 2);
+        next.id = 12;
+        assert_eq!(groups_for(&[job.clone(), next.clone()], true).len(), 2);
+        next.id = 1001;
+        assert_eq!(groups_for(&[job.clone(), next], true).len(), 2);
+
         assert!(worker.submit(vec![job.clone()]));
         let res1 = worker.wait_result().unwrap();
         assert_eq!(res1.frames.len(), 1);
         assert!(res1.rendered);
         assert!(bytes_in_use() > base_bytes);
+
+        assert!(worker.submit(vec![job.clone()]));
+        let repeated = worker.wait_result().unwrap();
+        assert!(Arc::ptr_eq(res1.frames[0].pixels.as_ref().unwrap(), repeated.frames[0].pixels.as_ref().unwrap()));
+        drop(repeated);
+        drop(res1);
 
         // Identical frame with needs_frame=false skips repaint
         let mut job2 = job.clone();
@@ -452,5 +643,8 @@ mod tests {
         assert!(worker.submit(vec![]));
         let _ = worker.wait_result().unwrap();
         assert_eq!(bytes_in_use(), base_bytes);
+        assert!(!worker.submit(vec![]), "idle worker must not post empty batches");
+        assert!(worker.submit(vec![job]));
+        assert!(worker.wait_result().unwrap().rendered);
     }
 }

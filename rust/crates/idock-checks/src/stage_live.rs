@@ -86,7 +86,13 @@ pub fn run(dir: Option<&Path>) -> Result<(), Box<dyn std::error::Error>> {
             .cards
             .iter()
             .rposition(|c| c.window.minimized)
+            .or(Some(0))
             .map(GalleryHit::Card);
+        for _ in 0..30 {
+            if !state.step_stage_focus(0.016, false) {
+                break;
+            }
+        }
         surf.paint(&dev, width as u32, height as u32, |rt| {
             state
                 .render(

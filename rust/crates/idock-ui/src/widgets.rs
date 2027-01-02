@@ -108,7 +108,7 @@ pub fn draw_toggle_switch(
         let stroke_b = rt.CreateSolidColorBrush(&d2d_color(Rgba::from_argb(0x1800_0000)), None)?;
         let ell = D2D1_ELLIPSE {
             point: pt(knob_cx, knob_cy),
-            radiusX: 9.5,
+            radiusX: 9.5 + 0.9 * (4. * p * (1. - p)),
             radiusY: 9.5,
         };
         rt.FillEllipse(&ell, &knob_b);

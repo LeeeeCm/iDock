@@ -57,10 +57,10 @@ struct FormatKey {
 }
 
 /// Process-wide shared native graphics context.
-/// - Hardware mode (default): 1 `ID3D11Device` + 1 `ID2D1Device` + 1 `IDCompositionDevice` + 1 `IDWriteFactory`
+/// - DirectComposition (WARP first, --gpu for hardware first): 1 `ID3D11Device` + 1 `ID2D1Device` + 1 `IDCompositionDevice` + 1 `IDWriteFactory`
 ///   shared across ALL monitors & popup windows.
 /// - Low-memory mode (`--low-memory`): skips D3D11/DXGI/DirectComposition completely, using pure software
-///   `ID2D1Factory1` + `UpdateLayeredWindow` for ultra-low RAM and 0 GPU commit.
+///   `ID2D1Factory1` + `UpdateLayeredWindow`. Capture is managed separately.
 pub struct GraphicsDevice {
     pub hardware: bool,
     pub d2d_factory: ID2D1Factory1,
@@ -125,8 +125,11 @@ impl GraphicsDevice {
             });
         }
 
-        // Try hardware D3D11 + Direct2D 1.1 + DirectComposition; gracefully fall back to software if unavailable.
-        match Self::init_hardware(&d2d_factory) {
+        // Keep the compositor. WARP avoids a dedicated vendor device for these small surfaces.
+        let prefer_gpu = std::env::args_os().any(|s| s == "--gpu");
+        match Self::init_composition(&d2d_factory, prefer_gpu)
+            .or_else(|_| Self::init_composition(&d2d_factory, !prefer_gpu))
+        {
             Ok((d3d, dxgi_factory, d2d_device, dcomp)) => Ok(Self {
                 hardware: true,
                 d2d_factory,
@@ -156,15 +159,16 @@ impl GraphicsDevice {
         }
     }
 
-    fn init_hardware(
+    fn init_composition(
         d2d_factory: &ID2D1Factory1,
+        gpu: bool,
     ) -> Result<(ID3D11Device, IDXGIFactory2, ID2D1Device, IDCompositionDevice)> {
         let feature_levels = [D3D_FEATURE_LEVEL_11_0];
         let mut d3d_device = None;
         unsafe {
             D3D11CreateDevice(
                 None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                if gpu { D3D_DRIVER_TYPE_HARDWARE } else { windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP },
                 windows::Win32::Foundation::HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&feature_levels),
@@ -181,6 +185,21 @@ impl GraphicsDevice {
         let d2d_device = unsafe { d2d_factory.CreateDevice(&dxgi_device)? };
         let dcomp: IDCompositionDevice = unsafe { DCompositionCreateDevice(&dxgi_device)? };
         Ok((d3d, dxgi_factory, d2d_device, dcomp))
+    }
+
+    // Release unused driver scratch only after popup targets have been detached.
+    // The active Dock, bars and island keep their swap chains and bitmaps.
+    pub(crate) fn release_unused_targets(&self) {
+        unsafe {
+            if let Some(device) = &self.d2d_device {
+                device.ClearResources(0);
+            }
+            if let Some(d3d) = &self.d3d
+                && let Ok(dxgi) = d3d.cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice3>()
+            {
+                dxgi.Trim();
+            }
+        }
     }
 
     pub fn text_format(
